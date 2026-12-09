@@ -84,6 +84,82 @@ fun drawCollageText(canvas: Canvas, text: CollageText, width: Float, height: Flo
     canvas.restoreToCount(saved)
 }
 
+/**
+ * Draws a date label in its photo frame's own coordinate space. In layout
+ * mode the cell does not turn (only the photo content does); in freeform and
+ * template mode the frame turns and the label turns with it.
+ */
+fun drawPhotoDateText(canvas: Canvas, job: CollageJob, index: Int, bounds: PhotoRect, typeface: Typeface) {
+    val tile = job.tiles.getOrNull(index) ?: return
+    val date = tile.dateText ?: return
+    val text = date.text
+    if (text.text.isBlank() || bounds.width <= 0f || bounds.height <= 0f) return
+    val frame = RectF(
+        bounds.left + text.frame.left * bounds.width,
+        bounds.top + text.frame.top * bounds.height,
+        bounds.left + text.frame.right * bounds.width,
+        bounds.top + text.frame.bottom * bounds.height,
+    )
+    if (frame.width() <= 0f || frame.height() <= 0f) return
+
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = Typeface.create(typeface, when {
+            text.bold && text.italic -> Typeface.BOLD_ITALIC
+            text.bold -> Typeface.BOLD
+            text.italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        })
+        textSize = bounds.width * text.size.coerceIn(.015f, .3f)
+        color = text.color
+        isUnderlineText = text.underline
+        isStrikeThruText = text.strikeThrough
+        letterSpacing = text.letterSpacing.coerceIn(-.05f, .3f)
+    }
+    val measured = paint.measureText(text.text)
+    if (measured > frame.width() && measured > 0f) {
+        paint.textSize *= frame.width() / measured
+    }
+    val metrics = paint.fontMetrics
+    val textHeight = (metrics.descent - metrics.ascent) * text.lineSpacing.coerceIn(.7f, 2f)
+    if (textHeight > frame.height() && textHeight > 0f) {
+        paint.textSize *= frame.height() / textHeight
+    }
+    val finalMetrics = paint.fontMetrics
+    val finalWidth = paint.measureText(text.text)
+    val x = when (text.alignment) {
+        TextAlignment.LEFT -> frame.left
+        TextAlignment.CENTER -> frame.centerX() - finalWidth / 2f
+        TextAlignment.RIGHT -> frame.right - finalWidth
+    }
+    val baseline = frame.centerY() - (finalMetrics.ascent + finalMetrics.descent) / 2f
+
+    val saved = canvas.save()
+    if (job.mode != CollageMode.LAYOUT) {
+        canvas.rotate(tile.frameRotation, (bounds.left + bounds.right) / 2f, (bounds.top + bounds.bottom) / 2f)
+    }
+    canvas.clipRect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    canvas.rotate(text.rotation, frame.centerX(), frame.centerY())
+    if (text.outline > 0f) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeWidth = paint.textSize * text.outline.coerceIn(0f, .15f) * 2f
+        paint.color = text.outlineColor
+        canvas.drawText(text.text, x, baseline, paint)
+    }
+    paint.style = Paint.Style.FILL
+    paint.color = text.color
+    if (text.shadow) {
+        paint.setShadowLayer(
+            paint.textSize * .09f,
+            paint.textSize * .04f,
+            paint.textSize * .055f,
+            0xCC000000.toInt(),
+        )
+    }
+    canvas.drawText(text.text, x, baseline, paint)
+    canvas.restoreToCount(saved)
+}
+
 fun drawCollageDecoration(canvas: Canvas, d: CollageDecoration, width: Float, height: Float) {
     val r = RectF(d.frame.left * width, d.frame.top * height, d.frame.right * width, d.frame.bottom * height)
     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = d.color; alpha = (Color.alpha(d.color) * d.opacity.coerceIn(0f, 1f)).toInt() }
@@ -113,15 +189,20 @@ fun drawCollageComposition(canvas: Canvas, job: CollageJob, width: Float, height
     release: (Bitmap) -> Unit = {}, emptySlots: Boolean = false) {
     drawCollageBackground(canvas, job, width, height, background)
     val bounds = collageTileBounds(job, width, height)
-    for (e in collageDesignElements(job).sortedBy { it.layer }) {
+    for (e in collageDesignElements(job, width / height.coerceAtLeast(1f)).sortedBy { it.layer }) {
         when (e.kind) {
             DesignElementKind.PHOTO -> {
                 val tile = job.tiles[e.index]
                 val bitmap = if (tile.uri.isBlank()) null else photo(tile.uri)
                 val r = bounds[e.index]
                 if (bitmap != null) {
-                    try { drawCollagePhoto(canvas, bitmap, r, tile, min(width, height) * job.cornerPercent, min(width, height) * job.borderWidthPercent, job.borderColor,
-                        clipToDestination = job.mode == CollageMode.LAYOUT) }
+                    try {
+                        drawCollagePhoto(canvas, bitmap, r, tile, min(width, height) * job.cornerPercent, min(width, height) * job.borderWidthPercent, job.borderColor,
+                            clipToDestination = job.mode == CollageMode.LAYOUT)
+                        // Immediately after its own photo, so an overlapping
+                        // photo or a higher global text can still cover it.
+                        drawPhotoDateText(canvas, job, e.index, r, font(tile.dateText?.text?.font ?: CollageFont.SANS))
+                    }
                     finally { release(bitmap) }
                 } else if (emptySlots) {
                     val saved = canvas.save(); canvas.rotate(tile.frameRotation, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
@@ -134,6 +215,7 @@ fun drawCollageComposition(canvas: Canvas, job: CollageJob, width: Float, height
                     canvas.restoreToCount(saved)
                 }
             }
+            DesignElementKind.PHOTO_DATE -> Unit // drawn with its photo above
             DesignElementKind.TEXT -> drawCollageText(canvas, job.texts[e.index], width, height, font(job.texts[e.index].font))
             DesignElementKind.DECORATION -> drawCollageDecoration(canvas, job.decorations[e.index], width, height)
         }

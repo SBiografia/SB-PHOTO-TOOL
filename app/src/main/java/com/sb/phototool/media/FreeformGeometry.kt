@@ -45,7 +45,7 @@ private fun safeAspect(aspect: Float) = aspect.takeIf { it.isFinite() && it > 0 
 fun changeCollageMode(job: CollageJob, mode: CollageMode, canvasAspect: Float = job.ratio.ratio ?: 1f,
     sourceAspects: Map<String, Float> = emptyMap()): CollageJob {
     if (mode == job.mode) return job
-    return job.copy(mode = mode, freeformCanvasAspect = safeAspect(canvasAspect), tiles = job.tiles.mapIndexed { index, tile ->
+    val changed = job.copy(mode = mode, freeformCanvasAspect = safeAspect(canvasAspect), tiles = job.tiles.mapIndexed { index, tile ->
         if (mode == CollageMode.LAYOUT) {
             tile.copy(freeformTransform = tile.transformState()).withTransform(tile.layoutTransform ?: PhotoTransformState())
         } else {
@@ -61,6 +61,7 @@ fun changeCollageMode(job: CollageJob, mode: CollageMode, canvasAspect: Float = 
                 freeform = initialFreeformFrame(index, job.tiles.size, sourceAspects[tile.uri] ?: 1f, canvasAspect))
         }
     })
+    return resetPhotoDatePositions(changed, canvasAspect)
 }
 
 private fun fitFrame(centerX: Float, centerY: Float, width: Float, height: Float): NormalizedCell {
@@ -113,11 +114,14 @@ fun restoreFreeformPhoto(tile: TileTransform, frame: NormalizedCell, sourceAspec
 }
 
 fun changeFreeformCanvasAspect(job: CollageJob, oldAspect: Float, newAspect: Float): CollageJob =
-    if (job.mode != CollageMode.FREEFORM || oldAspect == newAspect) job else job.copy(freeformCanvasAspect = safeAspect(newAspect), tiles = job.tiles.mapIndexed { index, tile ->
-        val frame = freeformFrame(job, index)
-        val photoAspect = (frame.right - frame.left) * safeAspect(oldAspect) / (frame.bottom - frame.top)
-        tile.copy(freeform = freeformAspect(frame, photoAspect, safeAspect(newAspect)))
-    })
+    if (job.mode != CollageMode.FREEFORM || oldAspect == newAspect) job else resetPhotoDatePositions(
+        job.copy(freeformCanvasAspect = safeAspect(newAspect), tiles = job.tiles.mapIndexed { index, tile ->
+            val frame = freeformFrame(job, index)
+            val photoAspect = (frame.right - frame.left) * safeAspect(oldAspect) / (frame.bottom - frame.top)
+            tile.copy(freeform = freeformAspect(frame, photoAspect, safeAspect(newAspect)))
+        }),
+        newAspect,
+    )
 
 fun collagePaintOrder(job: CollageJob): List<Int> = if (job.mode == CollageMode.FREEFORM)
     job.tiles.indices.sortedBy { job.tiles[it].layer } else job.tiles.indices.toList()

@@ -58,9 +58,13 @@ internal fun PhotoPrecisionControls(editor: CollageEditorState, ids: Set<String>
                 CollageRatioOption(label, ratio, selected = frameAspects.all { kotlin.math.abs(it - ratio) < .01f },
                     enabled = !tile.locked, modifier = Modifier.testTag("photo-crop-" + label)) {
                     val job = editor.document
-                    editor.update(updateSelectedCollagePhotos(job, ids) { i, photo ->
-                        photo.copy(freeform = freeformAspect(freeformFrame(job, i), ratio, canvasAspect))
-                    })
+                    editor.update(resetPhotoDatePositions(
+                        updateSelectedCollagePhotos(job, ids) { i, photo ->
+                            photo.copy(freeform = freeformAspect(freeformFrame(job, i), ratio, canvasAspect))
+                        },
+                        canvasAspect,
+                        indices.toSet(),
+                    ))
                 }
             }
         }
@@ -113,15 +117,16 @@ internal fun CollageMarginControls(editor: CollageEditorState) {
     val job = editor.document
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("여백·모서리", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        IconButton(onClick = { editor.update(editor.document.copy(outerMarginPercent = 0f, gapPercent = 0f, cornerPercent = 0f)) }) {
+        IconButton(onClick = { editor.update(resetPhotoDatePositions(
+            editor.document.copy(outerMarginPercent = 0f, gapPercent = 0f, cornerPercent = 0f))) }) {
             Icon(Icons.Outlined.Block, "여백·모서리 모두 제거")
         }
     }
     if (job.mode == CollageMode.LAYOUT) {
         CollageMarginSlider("바깥 여백", Icons.Outlined.BorderOuter, job.outerMarginPercent, 0f.. .12f,
-            { editor.drag(editor.document.copy(outerMarginPercent = it)) }, editor::finishGesture)
+            { editor.drag(resetPhotoDatePositions(editor.document.copy(outerMarginPercent = it))) }, editor::finishGesture)
         CollageMarginSlider("사진 사이 간격", Icons.Outlined.BorderInner, job.gapPercent, 0f.. .08f,
-            { editor.drag(editor.document.copy(gapPercent = it)) }, editor::finishGesture)
+            { editor.drag(resetPhotoDatePositions(editor.document.copy(gapPercent = it))) }, editor::finishGesture)
     } else Text("자유형에서는 사진틀을 직접 이동해 간격을 조절합니다.")
     CollageMarginSlider("둥근 모서리", Icons.Outlined.RoundedCorner, job.cornerPercent, 0f.. .12f,
         { editor.drag(editor.document.copy(cornerPercent = it)) }, editor::finishGesture)

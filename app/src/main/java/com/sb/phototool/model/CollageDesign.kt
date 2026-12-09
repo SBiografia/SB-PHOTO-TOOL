@@ -50,6 +50,22 @@ data class CollageText(
     val lineSpacing: Float = 1f,
 )
 
+/**
+ * A capture date/time label owned by one photo tile.
+ *
+ * [dateTime] is an ISO local date-time, or an ISO offset date-time when the
+ * source recorded its UTC offset. Keeping the recorded wall time (instead of
+ * converting an instant to the phone's zone) is what preserves the time at
+ * the place the photo was taken. [text.frame] is relative to the photo frame:
+ * x/width are fractions of frame width and y/height fractions of frame
+ * height. [text.size] is the font size as a fraction of frame width.
+ */
+data class PhotoDateText(
+    val dateTime: String,
+    val pattern: String,
+    val text: CollageText,
+)
+
 data class CollageDecoration(
     val id: String,
     val kind: DecorationKind,

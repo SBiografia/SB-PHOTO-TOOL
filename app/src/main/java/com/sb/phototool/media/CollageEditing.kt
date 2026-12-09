@@ -20,18 +20,30 @@ internal fun updateSelectedCollagePhotos(
 internal fun moveSelectedCollagePhotos(job: CollageJob, ids: Set<String>, dx: Float, dy: Float, frame: Boolean): CollageJob =
     selectedCollagePhotoIndices(job, ids).fold(job) { next, index -> moveCollagePhoto(next, index, dx, dy, frame) }
 
-/** Photo content travels between slots; each slot keeps its frame and identity. */
+/**
+ * Photo content travels between slots; each slot keeps its frame and identity.
+ * Its date label travels with the photo and starts again at the new frame's
+ * bottom-left. A replacement/empty photo has no date label, so replacing or
+ * emptying a slot deletes the old label.
+ */
 fun photoContent(slot: TileTransform, photo: TileTransform) = slot.copy(
     uri = photo.uri, zoom = photo.zoom, panX = photo.panX, panY = photo.panY,
     quarterTurns = photo.quarterTurns, flipHorizontal = photo.flipHorizontal, flipVertical = photo.flipVertical,
     layoutTransform = null, freeformTransform = null, fitInside = photo.fitInside, adjustments = photo.adjustments,
+    dateText = photo.dateText?.resetPhotoDatePosition(1f),
 )
 
-fun swapCollagePhotos(job: CollageJob, from: Int, to: Int): CollageJob {
+fun swapCollagePhotos(
+    job: CollageJob,
+    from: Int,
+    to: Int,
+    canvasAspect: Float = job.ratio.ratio ?: job.freeformCanvasAspect ?: 1f,
+): CollageJob {
     if (from == to || from !in job.tiles.indices || to !in job.tiles.indices || job.tiles[from].locked || job.tiles[to].locked) return job
-    return job.copy(tiles = job.tiles.mapIndexed { i, slot -> when (i) {
+    val swapped = job.copy(tiles = job.tiles.mapIndexed { i, slot -> when (i) {
         from -> photoContent(slot, job.tiles[to]); to -> photoContent(slot, job.tiles[from]); else -> slot
     } })
+    return resetPhotoDatePositions(swapped, canvasAspect, setOf(from, to))
 }
 
 fun applyCollageTemplate(current: CollageJob, template: CollageJob): CollageJob {
@@ -45,10 +57,12 @@ fun applyCollageTemplate(current: CollageJob, template: CollageJob): CollageJob 
         photo.copy(
         elementId = id, freeform = NormalizedCell(.15f + i * .015f, .2f + i * .015f, .7f + i * .015f, .75f + i * .015f),
         layer = 200 + i, frameRotation = 0f,
+        dateText = photo.dateText?.resetPhotoDatePosition(1f),
     ) }
-    return template.copy(id = current.id, exportSize = current.exportSize, tiles = (slots + extra).take(MAX_COLLAGE_PHOTOS),
+    val applied = template.copy(id = current.id, exportSize = current.exportSize, tiles = (slots + extra).take(MAX_COLLAGE_PHOTOS),
         mode = if (extra.isNotEmpty()) CollageMode.FREEFORM else template.mode,
         placementLocked = template.placementLocked && extra.isEmpty())
+    return resetPhotoDatePositions(applied, applied.ratio.ratio ?: applied.freeformCanvasAspect ?: 1f)
 }
 
 fun fillEmptyCollageSlots(job: CollageJob, uris: List<String>): CollageJob {

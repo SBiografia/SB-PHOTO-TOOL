@@ -72,7 +72,10 @@ internal fun GridBoundaryHandles(editor: CollageEditorState, index: Int, pixels:
                             if (dragging) {
                                 val next = moveCollageBoundary(start, vertical, origin, distance / available)
                                 if (editor.document.tiles.indices.none { editor.document.tiles[it].locked && start[it] != next[it] })
-                                    editor.drag(editor.document.copy(customCells = next))
+                                    editor.drag(resetPhotoDatePositions(
+                                        editor.document.copy(customCells = next),
+                                        pixels.width.toFloat() / pixels.height.coerceAtLeast(1),
+                                    ))
                             }
                         }
                     } finally { if (dragging) editor.finishGesture() }

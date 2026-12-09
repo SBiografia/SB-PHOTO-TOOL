@@ -58,7 +58,14 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
     var lastTapId by remember { mutableStateOf<String?>(null) }
     fun find(job: CollageJob, point: Offset, onlyPhotos: Boolean, pixels: IntSize): DesignElement? {
         val bounds = collageTileBounds(job, pixels.width.toFloat(), pixels.height.toFloat())
-        return collageDesignElements(job).sortedByDescending { it.layer }.firstOrNull { e ->
+        return collageDesignElements(job, pixels.width.toFloat() / pixels.height.coerceAtLeast(1))
+            .sortedWith(compareByDescending<DesignElement> { it.layer }.thenByDescending {
+                when (it.kind) {
+                    DesignElementKind.TEXT, DesignElementKind.DECORATION -> 2
+                    DesignElementKind.PHOTO_DATE -> 1
+                    DesignElementKind.PHOTO -> 0
+                }
+            }).firstOrNull { e ->
             if ((onlyPhotos && e.kind != DesignElementKind.PHOTO) || (job.placementLocked && e.kind == DesignElementKind.DECORATION)) false else {
                 val r = if (e.kind == DesignElementKind.PHOTO) bounds[e.index] else e.frame.let { PhotoRect(it.left * pixels.width, it.top * pixels.height, it.right * pixels.width, it.bottom * pixels.height) }
                 val p = rotatePoint(point, Offset((r.left + r.right) / 2, (r.top + r.bottom) / 2), -e.rotation)
@@ -89,13 +96,17 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                     }
                     val alreadySelected = element.id in selection
                     if (!alreadySelected || multiple) select(element.id)
-                    if (element.kind == DesignElementKind.PHOTO && start.tiles[element.index].locked) {
+                    if ((element.kind == DesignElementKind.PHOTO || element.kind == DesignElementKind.PHOTO_DATE) &&
+                        start.tiles[element.index].locked) {
                         if (alreadySelected && !multiple) select(element.id)
                         lastTapId = null; down.consume(); return@awaitEachGesture
                     }
                     if (multiple) { down.consume(); return@awaitEachGesture }
                     val ids = if (alreadySelected && selection.size > 1) selection else setOf(element.id)
-                    val movable = (start.mode == CollageMode.FREEFORM || element.kind != DesignElementKind.PHOTO) && !start.placementLocked && !crop
+                    // Template placement lock fixes photo frames, not a
+                    // date label inside a frame. Only the photo's own lock does.
+                    val movable = !crop && (element.kind == DesignElementKind.PHOTO_DATE ||
+                        (start.mode == CollageMode.FREEFORM || element.kind != DesignElementKind.PHOTO) && !start.placementLocked)
                     if (!movable && element.kind != DesignElementKind.PHOTO) return@awaitEachGesture
                     var pan = Offset.Zero; var zoom = 1f; var rotation = 0f; var moved = false
                     var swapping = false
@@ -119,13 +130,16 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                                     event.changes.forEach { it.consume() }
                                 } else if (movable) {
                                     var next = start
-                                    val others = collageDesignElements(start).filter { it.id !in ids }.map { rotatedElementBounds(it.frame, it.rotation, aspect) }
-                                    collageDesignElements(start).filter { it.id in ids && (it.kind != DesignElementKind.PHOTO || !start.tiles[it.index].locked) }.forEach { e ->
+                                    val others = collageDesignElements(start, aspect)
+                                        .filter { it.id !in ids && it.kind != DesignElementKind.PHOTO_DATE }
+                                        .map { rotatedElementBounds(it.frame, it.rotation, aspect) }
+                                    collageDesignElements(start, aspect).filter { it.id in ids &&
+                                        ((it.kind != DesignElementKind.PHOTO && it.kind != DesignElementKind.PHOTO_DATE) || !start.tiles[it.index].locked) }.forEach { e ->
                                         var f = transformFreeformFrame(e.frame, pan.x / pixels.width, pan.y / pixels.height,
                                             if (ids.size > 1) 1f else zoom, focal.x / pixels.width, focal.y / pixels.height)
                                         var a = e.rotation + if (ids.size > 1) 0f else rotation
                                         if (abs(a - round(a / 15f) * 15f) < 2f) a = round(a / 15f) * 15f
-                                        if (ids.size == 1) {
+                                        if (ids.size == 1 && e.kind != DesignElementKind.PHOTO_DATE) {
                                             val visual = rotatedElementBounds(f, a, aspect)
                                             val snap = snapDesignFrame(visual, others, 8.dp.toPx() / pixels.width, 8.dp.toPx() / pixels.height, clampToCanvas = false)
                                             val dx = (snap.frame.left - visual.left).coerceIn(-f.left, 1f - f.right)
@@ -134,7 +148,7 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                                             guideX = snap.x?.takeIf { abs(dx - (snap.frame.left - visual.left)) < .00001f }
                                             guideY = snap.y?.takeIf { abs(dy - (snap.frame.top - visual.top)) < .00001f }
                                         }
-                                        next = updateDesignElement(next, e.id, frame = f, rotation = a)
+                                        next = updateDesignElement(next, e.id, frame = f, rotation = a, canvasAspect = aspect)
                                     }
                                     editor.drag(next)
                                 } else {
@@ -177,7 +191,7 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                         font = { CollageFonts.get(context, it) }, emptySlots = true)
                     val bounds = collageTileBounds(job, size.width, size.height)
                     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF80A7FF.toInt(); style = Paint.Style.STROKE; strokeWidth = 2.dp.toPx() }
-                    collageDesignElements(job).filter { it.id in selectedIds }.forEach { e ->
+                    collageDesignElements(job, aspect).filter { it.id in selectedIds }.forEach { e ->
                         val r = if (e.kind == DesignElementKind.PHOTO) bounds[e.index].let { RectF(it.left, it.top, it.right, it.bottom) }
                             else e.frame.let { RectF(it.left * size.width, it.top * size.height, it.right * size.width, it.bottom * size.height) }
                         val saved = c.nativeCanvas.save(); c.nativeCanvas.rotate(e.rotation, r.centerX(), r.centerY()); c.nativeCanvas.drawRect(r, p)
@@ -191,7 +205,7 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                 guideY?.let { drawLine(EditorAccent, Offset(0f, it * size.height), Offset(size.width, it * size.height), 1.dp.toPx()) }
             }
             if (pixels.width > 0) {
-                val elements = collageDesignElements(job)
+                val elements = collageDesignElements(job, aspect)
                 val photoBounds = collageTileBounds(job, pixels.width.toFloat(), pixels.height.toFloat())
                 elements.forEach { e ->
                     val f = if (e.kind == DesignElementKind.PHOTO) photoBounds[e.index].let { NormalizedCell(it.left / pixels.width, it.top / pixels.height, it.right / pixels.width, it.bottom / pixels.height) } else e.frame
@@ -199,7 +213,12 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                     Box(Modifier.offset { IntOffset((a.left * pixels.width).roundToInt(), (a.top * pixels.height).roundToInt()) }
                         .size(with(density) { ((a.right - a.left) * pixels.width).toDp() }, with(density) { ((a.bottom - a.top) * pixels.height).toDp() })
                         .testTag("design-element-" + e.id).semantics {
-                            contentDescription = when (e.kind) { DesignElementKind.PHOTO -> "사진 " + (e.index + 1) + if (job.tiles[e.index].uri.isBlank()) " 추가" else ""; DesignElementKind.TEXT -> job.texts[e.index].text; DesignElementKind.DECORATION -> job.decorations[e.index].kind.label }
+                            contentDescription = when (e.kind) {
+                                DesignElementKind.PHOTO -> "사진 " + (e.index + 1) + if (job.tiles[e.index].uri.isBlank()) " 추가" else ""
+                                DesignElementKind.PHOTO_DATE -> "사진 " + (e.index + 1) + " 날짜/시간 " + (job.tiles[e.index].dateText?.text?.text ?: "")
+                                DesignElementKind.TEXT -> job.texts[e.index].text
+                                DesignElementKind.DECORATION -> job.decorations[e.index].kind.label
+                            }
                             selected = e.id in selectedIds; role = Role.Button
                             onClick { if (e.kind == DesignElementKind.PHOTO && (galleryActive || job.tiles[e.index].uri.isBlank())) chooseSlot(e.index) else select(e.id); true }
                         })
@@ -207,7 +226,10 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                 val selected = elements.singleOrNull { it.id in selectedIds }
                 if (selected?.kind == DesignElementKind.PHOTO && !multiSelect && job.mode == CollageMode.LAYOUT && !job.placementLocked && !job.tiles[selected.index].locked && !galleryActive)
                     GridBoundaryHandles(editor, selected.index, pixels)
-                if (selected != null && !multiSelect && !job.placementLocked && (selected.kind != DesignElementKind.PHOTO || !job.tiles[selected.index].locked) && (job.mode == CollageMode.FREEFORM || selected.kind != DesignElementKind.PHOTO) && !galleryActive) {
+                if (selected != null && !multiSelect && !galleryActive &&
+                    ((selected.kind == DesignElementKind.PHOTO_DATE && !job.tiles[selected.index].locked) ||
+                        (!job.placementLocked && (selected.kind != DesignElementKind.PHOTO || !job.tiles[selected.index].locked) &&
+                            (job.mode == CollageMode.FREEFORM || selected.kind != DesignElementKind.PHOTO)))) {
                     val f = selected.frame
                     val handles = if (cropping && selected.kind == DesignElementKind.PHOTO) listOf("left", "right", "top", "bottom") else listOf("scale", "rotate")
                     handles.forEach { edge ->
@@ -219,7 +241,7 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                             .pointerInput(editor, selected.id, edge, pixels) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(); down.consume(); val start = editor.document
-                                    val element = collageDesignElements(start).first { it.id == selected.id }
+                                    val element = collageDesignElements(start, aspect).first { it.id == selected.id }
                                     var delta = Offset.Zero; editor.beginGesture()
                                     try {
                                         while (true) {
@@ -230,13 +252,13 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                                             if (edge == "rotate") {
                                                 val a = (element.rotation + delta.x / pixels.width * 360f).coerceIn(-360f, 360f)
                                                 val angle = if (abs(a - round(a / 15) * 15) < 2) round(a / 15) * 15 else a
-                                                editor.drag(updateDesignElement(start, element.id, rotation = angle))
+                                                editor.drag(updateDesignElement(start, element.id, rotation = angle, canvasAspect = aspect))
                                             } else {
                                                 val next = if (edge == "scale") {
                                                     val wpx = (frame.right - frame.left) * pixels.width; val hpx = (frame.bottom - frame.top) * pixels.height
                                                     transformFreeformFrame(frame, 0f, 0f, (1 + (delta.x * wpx + delta.y * hpx) / (wpx * wpx + hpx * hpx)).coerceAtLeast(.01f), frame.left, frame.top)
                                                 } else cropFreeformEdge(frame, edge, if (edge == "left" || edge == "right") delta.x / pixels.width else delta.y / pixels.height)
-                                                editor.drag(updateDesignElement(start, element.id, frame = next))
+                                                editor.drag(updateDesignElement(start, element.id, frame = next, canvasAspect = aspect))
                                             }
                                             event.changes.forEach { it.consume() }
                                         }

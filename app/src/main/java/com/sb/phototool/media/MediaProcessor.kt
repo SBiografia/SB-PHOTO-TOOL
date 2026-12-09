@@ -243,7 +243,7 @@ class MediaProcessor(private val context: Context) {
             val radius = min(width, height) * job.cornerPercent.coerceIn(0f, 0.25f)
             val border = min(width, height) * job.borderWidthPercent.coerceIn(0f, .02f)
             val destinations = collageTileBounds(job, width.toFloat(), height.toFloat())
-            val elements = collageDesignElements(job).sortedBy { it.layer }
+            val elements = collageDesignElements(job, width.toFloat() / height.coerceAtLeast(1)).sortedBy { it.layer }
             elements.forEachIndexed { progress, element ->
                 currentCoroutineContext().ensureActive()
                 onProgress(progress, elements.size, "콜라주 요소 " + (progress + 1) + "/" + elements.size + " 배치 중")
@@ -257,11 +257,16 @@ class MediaProcessor(private val context: Context) {
                                 contentRotation = job.mode == CollageMode.LAYOUT)
                             val decodeEdge = kotlin.math.ceil(max(placement.width, placement.height)).toInt().coerceIn(1, MAX_STATIC_LONG_EDGE)
                             val bitmap = decodeStillBitmap(context, Uri.parse(tile.uri), decodeEdge, decodeEdge.toLong() * decodeEdge)
-                            try { drawCollagePhoto(sceneCanvas, bitmap, destination, tile, radius, border, job.borderColor,
-                                clipToDestination = job.mode == CollageMode.LAYOUT) }
+                            try {
+                                drawCollagePhoto(sceneCanvas, bitmap, destination, tile, radius, border, job.borderColor,
+                                    clipToDestination = job.mode == CollageMode.LAYOUT)
+                                drawPhotoDateText(sceneCanvas, job, element.index, destination,
+                                    CollageFonts.get(context, tile.dateText?.text?.font ?: com.sb.phototool.model.CollageFont.SANS))
+                            }
                             finally { bitmap.recycleSafely() }
                         }
                     }
+                    DesignElementKind.PHOTO_DATE -> Unit // drawn with its photo above
                     DesignElementKind.TEXT -> job.texts[element.index].let {
                         drawCollageText(sceneCanvas, it, width.toFloat(), height.toFloat(), CollageFonts.get(context, it.font))
                     }

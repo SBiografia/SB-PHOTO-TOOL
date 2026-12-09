@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-private enum class DesignSheet { BACKGROUND, TEXT, SHAPE, ALIGN, LAYERS, RATIO, DECORATION, LAYOUT, MARGIN, BORDER, PRECISION, ADJUST, ROTATE }
+private enum class DesignSheet { BACKGROUND, TEXT, PHOTO_DATE, SHAPE, ALIGN, LAYERS, RATIO, DECORATION, LAYOUT, MARGIN, BORDER, PRECISION, ADJUST, ROTATE }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +81,10 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
     val previews = remember(budget) { mutableStateMapOf<String, EditorPreviewState>() }
     var bgImage by remember { mutableStateOf<Bitmap?>(null) }
     var bgReady by remember { mutableStateOf(false) }
-    val elements = collageDesignElements(job)
+    val aspect = job.ratio.ratio ?: job.freeformCanvasAspect ?: job.tiles.firstOrNull { it.uri.isNotBlank() }?.let {
+        (previews[it.uri] as? EditorPreviewState.Ready)?.bitmap?.let { image -> image.width.toFloat() / image.height }
+    } ?: 1f
+    val elements = collageDesignElements(job, aspect)
     val chosen = elements.singleOrNull { it.id in selected }
     val photoIndices = selectedCollagePhotoIndices(job, selected.toSet(), includeLocked = true)
     val photoIds = photoIndices.map { photoElementId(job.tiles[it], it) }.toSet()
@@ -95,10 +98,6 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
         selected = if (multi) selected.filter { it in photoIds } else selected.take(1)
     }
     LaunchedEffect(sheet, selected, multi) { if (sheet == DesignSheet.ROTATE && photoIds.isEmpty() && !multi) closeSheet() }
-    val aspect = job.ratio.ratio ?: job.freeformCanvasAspect ?: job.tiles.firstOrNull { it.uri.isNotBlank() }?.let {
-        (previews[it.uri] as? EditorPreviewState.Ready)?.bitmap?.let { image -> image.width.toFloat() / image.height }
-    } ?: 1f
-
     LaunchedEffect(keys, budget, retry) {
         previews.keys.toList().filter { it !in keys }.forEach(previews::remove)
         for (key in keys) {
@@ -128,7 +127,9 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
         val first = next.tiles.firstOrNull { it.uri.isNotBlank() } ?: return next
         val ratio = if (first.uri == newUri && newAspect != null) newAspect else
             (previews[first.uri] as? EditorPreviewState.Ready)?.bitmap?.let { it.width.toFloat() / it.height } ?: return next
-        return (if (next.mode == CollageMode.LAYOUT) next else changeDesignCanvasAspect(next, aspect, ratio)).copy(freeformCanvasAspect = ratio)
+        val changed = (if (next.mode == CollageMode.LAYOUT) next else changeDesignCanvasAspect(next, aspect, ratio))
+            .copy(freeformCanvasAspect = ratio)
+        return if (ratio != aspect) resetPhotoDatePositions(changed, ratio) else changed
     }
 
     fun select(id: String?) {
@@ -137,7 +138,7 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
         val to = editor.document.tiles.indices.firstOrNull { photoElementId(editor.document.tiles[it], it) == id }
         if (multi && id != null && (to == null || editor.document.tiles[to].uri.isBlank())) return
         if (from >= 0 && to != null && from != to) {
-            editor.update(swapCollagePhotos(editor.document, from, to)); swapSource = null
+            editor.update(swapCollagePhotos(editor.document, from, to, aspect)); swapSource = null
             selected = listOf(id!!); return
         }
         selected = when {
@@ -200,7 +201,10 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
     fun editPhoto(action: (TileTransform) -> TileTransform) = editPhotos { _, photo -> action(photo) }
     fun addPhotoSlot(overlay: Boolean) {
         if (job.tiles.size >= MAX_COLLAGE_PHOTOS || job.placementLocked) return
-        val current = if (overlay) detachCollageLayout(job, aspect) else job.copy(layoutId = "auto", customCells = emptyList())
+        val current = resetPhotoDatePositions(
+            if (overlay) detachCollageLayout(job, aspect) else job.copy(layoutId = "auto", customCells = emptyList()),
+            aspect,
+        )
         val id = "photo-" + UUID.randomUUID()
         val layer = (collageDesignElements(current).maxOfOrNull { it.layer } ?: 0) + 1
         editor.update(current.copy(tiles = current.tiles + TileTransform("", elementId = id, freeform = NormalizedCell(.2f, .2f, .8f, .8f), layer = layer)))
@@ -263,7 +267,7 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                     }
                 } else Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                     Row(Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(when { photoIds.size > 1 -> photoIds.size.toString() + "장 선택"; selectedPhoto != null -> "사진 " + (photoIndices.first() + 1); multi -> "사진 선택"; chosen?.kind == DesignElementKind.TEXT -> "글자"; chosen?.kind == DesignElementKind.DECORATION -> job.decorations[chosen.index].kind.label; else -> "콜라주 도구" }, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(when { photoIds.size > 1 -> photoIds.size.toString() + "장 선택"; selectedPhoto != null -> "사진 " + (photoIndices.first() + 1); multi -> "사진 선택"; chosen?.kind == DesignElementKind.PHOTO_DATE -> "사진 " + (chosen.index + 1) + " 날짜/시간"; chosen?.kind == DesignElementKind.TEXT -> "글자"; chosen?.kind == DesignElementKind.DECORATION -> job.decorations[chosen.index].kind.label; else -> "콜라주 도구" }, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         if (selected.isNotEmpty() || multi) StudioSelectionActions(selectedPhoto != null || multi, multi, ::toggleMultiSelection, ::clearSelection)
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -273,29 +277,51 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                             }
                             StudioButton("사진 교체", Icons.Outlined.PhotoLibrary, enabled = !allLocked && photoIds.size == 1) { chooseSlot(photoIndices.first()) }
                             StudioButton("교환", Icons.Outlined.SwapHoriz, enabled = !allLocked && photoIds.size == 1 && job.tiles.size > 1) { swapSource = photoIds.singleOrNull() }
+                            StudioButton(
+                                if (editablePhotos.any { it.uri.isNotBlank() } &&
+                                    editablePhotos.filter { it.uri.isNotBlank() }.all { it.dateText != null }) "날짜/시간 수정" else "날짜/시간 추가",
+                                Icons.Outlined.Schedule,
+                                enabled = editablePhotos.any { it.uri.isNotBlank() },
+                            ) { sheet = DesignSheet.PHOTO_DATE }
                             StudioButton("필터·보정", Icons.Outlined.Tune, enabled = editablePhotos.any { it.uri.isNotBlank() }) { editor.beginGesture(); sheet = DesignSheet.ADJUST }
                             StudioButton("정밀 조정", Icons.Outlined.ControlCamera, enabled = !allLocked) { sheet = DesignSheet.PRECISION }
                             StudioButton(if (allFitInside) "채우기" else "맞추기", if (allFitInside) Icons.Outlined.Crop else Icons.Outlined.FitScreen, enabled = !allLocked) { editPhoto { it.copy(fitInside = !allFitInside, zoom = 1f, panX = 0f, panY = 0f) } }
                             StudioButton("사진틀 모양", Icons.Outlined.Category, enabled = !allLocked) { sheet = DesignSheet.SHAPE }
-                            StudioButton("원본 복원", Icons.Outlined.Restore, enabled = editablePhotos.any { it.uri.isNotBlank() }) { editPhotos { index, p ->
-                                val base = p.copy(zoom = 1f, panX = 0f, panY = 0f)
-                                val bitmap = (previews[p.uri] as? EditorPreviewState.Ready)?.bitmap
-                                if (job.templateId == null && bitmap != null && job.mode == CollageMode.FREEFORM)
-                                    restoreFreeformPhoto(base, p.freeform ?: freeformFrame(job, index), bitmap.width.toFloat() / bitmap.height, aspect) else base
-                            } }
+                            StudioButton("원본 복원", Icons.Outlined.Restore, enabled = editablePhotos.any { it.uri.isNotBlank() }) {
+                                val next = updateSelectedCollagePhotos(job, photoIds) { index, p ->
+                                    val base = p.copy(zoom = 1f, panX = 0f, panY = 0f)
+                                    val bitmap = (previews[p.uri] as? EditorPreviewState.Ready)?.bitmap
+                                    if (job.templateId == null && bitmap != null && job.mode == CollageMode.FREEFORM)
+                                        restoreFreeformPhoto(base, p.freeform ?: freeformFrame(job, index), bitmap.width.toFloat() / bitmap.height, aspect) else base
+                                }
+                                editor.update(adjustOriginalCanvas(
+                                    if (job.mode == CollageMode.FREEFORM) resetPhotoDatePositions(next, aspect, photoIndices.toSet()) else next,
+                                ))
+                            }
                             StudioButton("회전/반전", Icons.Outlined.Rotate90DegreesCw, enabled = !allLocked) { sheet = DesignSheet.ROTATE }
                             StudioButton("비우기", Icons.Outlined.ImageNotSupported, enabled = !allLocked) { editPhoto { photoContent(it, TileTransform("")) } }
+                        } else if (chosen?.kind == DesignElementKind.PHOTO_DATE) {
+                            StudioButton("날짜/시간 수정", Icons.Outlined.Schedule,
+                                enabled = !job.tiles[chosen.index].locked) { sheet = DesignSheet.PHOTO_DATE }
                         } else if (chosen?.kind == DesignElementKind.TEXT) {
                             StudioButton("글자 수정", Icons.Outlined.Edit) { sheet = DesignSheet.TEXT }
                         }
                         if (selected.isNotEmpty()) {
-                            StudioButton("앞으로", Icons.Outlined.FlipToFront, enabled = !job.placementLocked && chosen != null && selectedPhoto?.locked != true) { chosen?.let { editor.update(moveDesignLayer(detachCollageLayout(job, aspect), it.id, true)) } }
-                            StudioButton("뒤로", Icons.Outlined.FlipToBack, enabled = !job.placementLocked && chosen != null && selectedPhoto?.locked != true) { chosen?.let { editor.update(moveDesignLayer(detachCollageLayout(job, aspect), it.id, false)) } }
-                            StudioButton("삭제", Icons.Outlined.DeleteOutline, enabled = !job.placementLocked && (selectedPhoto == null || !allLocked)) { editor.update(adjustOriginalCanvas(removeDesignElements(job, selected.toSet()))); clearSelection() }
+                            if (chosen?.kind != DesignElementKind.PHOTO_DATE) {
+                                StudioButton("앞으로", Icons.Outlined.FlipToFront, enabled = !job.placementLocked && chosen != null && selectedPhoto?.locked != true) { chosen?.let { editor.update(moveDesignLayer(detachCollageLayout(job, aspect), it.id, true)) } }
+                                StudioButton("뒤로", Icons.Outlined.FlipToBack, enabled = !job.placementLocked && chosen != null && selectedPhoto?.locked != true) { chosen?.let { editor.update(moveDesignLayer(detachCollageLayout(job, aspect), it.id, false)) } }
+                            }
+                            StudioButton("삭제", Icons.Outlined.DeleteOutline,
+                                enabled = if (chosen?.kind == DesignElementKind.PHOTO_DATE) !job.tiles[chosen.index].locked
+                                    else !job.placementLocked && (selectedPhoto == null || !allLocked)) {
+                                editor.update(adjustOriginalCanvas(removeDesignElements(job, selected.toSet(), aspect))); clearSelection()
+                            }
                         }
                     }
-                    if (chosen != null && selectedPhoto == null && !job.placementLocked) CollageRotationSlider(chosen.id, chosen.rotation,
-                        { editor.drag(updateDesignElement(editor.document, chosen.id, rotation = it)) }, editor::finishGesture)
+                    if (chosen != null && selectedPhoto == null &&
+                        (chosen.kind == DesignElementKind.PHOTO_DATE && !job.tiles[chosen.index].locked || !job.placementLocked))
+                        CollageRotationSlider(chosen.id, chosen.rotation,
+                            { editor.drag(updateDesignElement(editor.document, chosen.id, rotation = it, canvasAspect = aspect)) }, editor::finishGesture)
                     if (selected.isEmpty() && !multi) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp).testTag("design-collage-tools"), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         StudioButton("템플릿", Icons.AutoMirrored.Outlined.ViewQuilt) { confirmTemplates = true }
                         StudioButton("레이아웃", Icons.Outlined.GridView) { sheet = DesignSheet.LAYOUT }
@@ -331,6 +357,11 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                 DesignSheet.ADJUST -> PhotoAdjustmentControls(editor, photoIds, { closeSheet(true) }, { closeSheet() })
                 DesignSheet.BACKGROUND -> BackgroundDesignControls(editor) { kind -> requestedBackgroundKind = kind; backgroundPicker = true }
                 DesignSheet.TEXT -> selected.singleOrNull()?.let { TextDesignControls(editor, it) { sheet = null } }
+                DesignSheet.PHOTO_DATE -> PhotoDateControls(
+                    editor = editor,
+                    indices = if (chosen?.kind == DesignElementKind.PHOTO_DATE) listOf(chosen.index) else photoIndices,
+                    canvasAspect = aspect,
+                ) { message -> notice = message; sheet = null }
                 DesignSheet.SHAPE -> ShapeDesignControls(editor, selected.toSet())
                 DesignSheet.ROTATE, DesignSheet.ALIGN, DesignSheet.LAYERS -> Unit
                 DesignSheet.DECORATION -> {
@@ -349,7 +380,11 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                         CanvasRatio.entries.forEach { r -> CollageRatioOption(r.label, r.ratio ?: originalAspect,
                             selected = job.ratio == r, modifier = Modifier.testTag("design-ratio-" + r.name)) {
                             val nextAspect = r.ratio ?: originalAspect
-                            editor.update((if (job.mode == CollageMode.LAYOUT) job.copy(freeformCanvasAspect = nextAspect) else changeDesignCanvasAspect(job, aspect, nextAspect)).copy(ratio = r))
+                            editor.update(resetPhotoDatePositions(
+                                (if (job.mode == CollageMode.LAYOUT) job.copy(freeformCanvasAspect = nextAspect)
+                                    else changeDesignCanvasAspect(job, aspect, nextAspect)).copy(ratio = r),
+                                nextAspect,
+                            ))
                         } }
                     }
                 }
@@ -358,12 +393,16 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                     Text("배치 그림을 눌러 비교하세요. 사진·보정은 유지됩니다.")
                     Box(Modifier.fillMaxWidth().height(220.dp)) { LayoutPanel(job) { layout ->
                         val aspects = previews.mapNotNull { (key, p) -> (p as? EditorPreviewState.Ready)?.bitmap?.let { key to it.width.toFloat() / it.height } }.toMap()
-                        editor.update(changeCollageMode(job, CollageMode.LAYOUT, aspect, aspects).copy(layoutId = layout.id, customCells = emptyList(), templateId = null, placementLocked = false))
+                        editor.update(resetPhotoDatePositions(
+                            changeCollageMode(job, CollageMode.LAYOUT, aspect, aspects)
+                                .copy(layoutId = layout.id, customCells = emptyList(), templateId = null, placementLocked = false),
+                            aspect,
+                        ))
                     } }
                 }
                 null -> Unit
             }
-            if (sheet != DesignSheet.TEXT && sheet != DesignSheet.ADJUST) TextButton(onClick = { editor.finishGesture(); sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("완료") }
+            if (sheet != DesignSheet.TEXT && sheet != DesignSheet.PHOTO_DATE && sheet != DesignSheet.ADJUST) TextButton(onClick = { editor.finishGesture(); sheet = null }, modifier = Modifier.fillMaxWidth()) { Text("완료") }
         }
     }
     if (batchPicker) PhotoGalleryPicker(job.tiles.count { it.uri.isBlank() && !it.locked }.coerceAtLeast(1), { batchPicker = false }, { uris ->

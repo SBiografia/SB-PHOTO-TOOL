@@ -43,6 +43,13 @@ internal class CollageSettingsStore(context: Context) {
         )
     }.getOrElse { CollageSettings() }
 
+    fun loadLastPhotoDatePattern(): String? =
+        preferences.getString(KEY_PHOTO_DATE_PATTERN, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastPhotoDatePattern(pattern: String) {
+        if (pattern.isNotBlank()) preferences.edit().putString(KEY_PHOTO_DATE_PATTERN, pattern).apply()
+    }
+
     fun save(settings: CollageSettings) {
         val editor = preferences.edit()
             .putString(KEY_RATIO, settings.ratio.name)
@@ -127,6 +134,7 @@ internal class CollageSettingsStore(context: Context) {
         const val KEY_BACKGROUND_SECONDARY_COLOR = "background_secondary_color"
         const val KEY_BACKGROUND_ANGLE = "background_angle"
         const val KEY_BACKGROUND_PATTERN = "background_pattern"
+        const val KEY_PHOTO_DATE_PATTERN = "photo_date_pattern"
         const val MAX_GAP = .08f
         const val MAX_CORNER = .12f
         const val MAX_MARGIN = .12f

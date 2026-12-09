@@ -88,22 +88,33 @@ internal fun BackgroundDesignControls(editor: CollageEditorState, onPhoto: (Back
 }
 
 @Composable
-internal fun TextDesignControls(editor: CollageEditorState, id: String, onDone: () -> Unit) {
-    val existing = editor.document.texts.firstOrNull { it.id == id } ?: return
-    var encoded by rememberSaveable(id) { mutableStateOf(JobCodec.encode(editor.document.copy(texts = listOf(existing)))) }
-    val text = (JobCodec.decode(encoded) as CollageJob).texts.single()
-    fun change(next: CollageText) { encoded = JobCodec.encode(editor.document.copy(texts = listOf(next))) }
+internal fun CollageTextStyleControls(
+    text: CollageText,
+    onChange: (CollageText) -> Unit,
+    showContent: Boolean = true,
+    showRotation: Boolean = true,
+    previewDark: Boolean = false,
+    previewText: String = text.text,
+    sizeRange: ClosedFloatingPointRange<Float> = .012f.. .25f,
+    defaultStyle: CollageText? = null,
+) {
+    fun change(next: CollageText) = onChange(next)
     val context = LocalContext.current
-    Text("글자 편집", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-    Canvas(Modifier.fillMaxWidth().height(100.dp).background(Color(0xFFECE6DB), RoundedCornerShape(12.dp))) {
-        drawIntoCanvas { c -> drawCollageText(c.nativeCanvas, text.copy(frame = NormalizedCell(.04f, .04f, .96f, .96f), rotation = 0f,
+    Canvas(Modifier.fillMaxWidth().height(100.dp)
+        .background(if (previewDark) Color(0xFF555555) else Color(0xFFECE6DB), RoundedCornerShape(12.dp))) {
+        drawIntoCanvas { c -> drawCollageText(c.nativeCanvas, text.copy(
+            text = previewText,
+            frame = NormalizedCell(.04f, .04f, .96f, .96f), rotation = 0f,
             size = (text.size * 3).coerceIn(.04f, .3f)), size.width, size.height, CollageFonts.get(context, text.font)) }
     }
-    OutlinedTextField(text.text, { change(text.copy(text = it.take(1000))) }, label = { Text("내용") }, modifier = Modifier.fillMaxWidth().testTag("design-text-content"), minLines = 2, maxLines = 6)
+    if (showContent) {
+        OutlinedTextField(text.text, { change(text.copy(text = it.take(1000))) }, label = { Text("내용") },
+            modifier = Modifier.fillMaxWidth().testTag("design-text-content"), minLines = 2, maxLines = 6)
+    }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CollageFont.entries.forEach { f -> FilterChip(text.font == f, { change(text.copy(font = f)) }, label = { Text(f.label) }) }
     }
-    DesignSlider("글자 크기", text.size, .012f.. .25f, { change(text.copy(size = it)) }, {})
+    DesignSlider("글자 크기", text.size.coerceIn(sizeRange), sizeRange, { change(text.copy(size = it)) }, {})
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextAlignment.entries.forEach { a -> FilterChip(text.alignment == a, { change(text.copy(alignment = a)) }, label = { Text(a.label) }) }
     }
@@ -116,7 +127,21 @@ internal fun TextDesignControls(editor: CollageEditorState, id: String, onDone: 
     DesignSlider("자간", text.letterSpacing, -.05f.. .3f, { change(text.copy(letterSpacing = it)) }, {})
     DesignSlider("행간", text.lineSpacing, .7f..2f, { change(text.copy(lineSpacing = it)) }, {})
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { change(text.copy(font = CollageFont.SANS, bold = false, italic = false, underline = false, strikeThrough = false, outline = 0f, shadow = false, letterSpacing = 0f, lineSpacing = 1f)) }) { Text("기본 스타일") }
+        TextButton(onClick = {
+            change(if (defaultStyle == null) {
+                text.copy(font = CollageFont.SANS, bold = false, italic = false, underline = false,
+                    strikeThrough = false, outline = 0f, shadow = false, letterSpacing = 0f, lineSpacing = 1f)
+            } else {
+                text.copy(
+                    color = defaultStyle.color, font = defaultStyle.font, size = defaultStyle.size,
+                    alignment = defaultStyle.alignment, outline = defaultStyle.outline,
+                    outlineColor = defaultStyle.outlineColor, shadow = defaultStyle.shadow,
+                    bold = defaultStyle.bold, italic = defaultStyle.italic,
+                    underline = defaultStyle.underline, strikeThrough = defaultStyle.strikeThrough,
+                    letterSpacing = defaultStyle.letterSpacing, lineSpacing = defaultStyle.lineSpacing,
+                )
+            })
+        }) { Text("기본 스타일") }
         TextButton(onClick = { change(text.copy(font = CollageFont.SERIF, bold = true, letterSpacing = .08f, lineSpacing = 1.25f, shadow = false, outline = 0f)) }) { Text("제목 스타일") }
         TextButton(onClick = { change(text.copy(font = CollageFont.HAND, bold = false, italic = false, letterSpacing = .02f, lineSpacing = 1.35f, shadow = true, outline = 0f)) }) { Text("손글씨 스타일") }
     }
@@ -124,7 +149,21 @@ internal fun TextDesignControls(editor: CollageEditorState, id: String, onDone: 
     DesignSlider("외곽선", text.outline, 0f.. .15f, { change(text.copy(outline = it)) }, {})
     if (text.outline > 0) DesignColorEditor("외곽선 색", text.outlineColor) { change(text.copy(outlineColor = it)) }
     Row(verticalAlignment = Alignment.CenterVertically) { Text("그림자", Modifier.weight(1f)); Switch(text.shadow, { change(text.copy(shadow = it)) }) }
-    if (!editor.document.placementLocked) CollageRotationSlider(text.id, text.rotation, { change(text.copy(rotation = it)) }, {})
+    if (showRotation) CollageRotationSlider(text.id, text.rotation, { change(text.copy(rotation = it)) }, {})
+}
+
+@Composable
+internal fun TextDesignControls(editor: CollageEditorState, id: String, onDone: () -> Unit) {
+    val existing = editor.document.texts.firstOrNull { it.id == id } ?: return
+    var encoded by rememberSaveable(id) { mutableStateOf(JobCodec.encode(editor.document.copy(texts = listOf(existing)))) }
+    val text = (JobCodec.decode(encoded) as CollageJob).texts.single()
+    fun change(next: CollageText) { encoded = JobCodec.encode(editor.document.copy(texts = listOf(next))) }
+    Text("글자 편집", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+    CollageTextStyleControls(
+        text = text,
+        onChange = ::change,
+        showRotation = !editor.document.placementLocked,
+    )
     Button(onClick = {
         editor.update(editor.document.copy(texts = editor.document.texts.map { if (it.id == id) text else it }))
         onDone()

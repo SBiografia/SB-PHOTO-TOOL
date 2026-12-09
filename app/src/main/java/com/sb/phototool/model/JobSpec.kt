@@ -64,6 +64,7 @@ data class TileTransform(
     val locked: Boolean = false,
     val fitInside: Boolean = false,
     val adjustments: PhotoAdjustments = PhotoAdjustments(),
+    val dateText: PhotoDateText? = null,
 )
 
 data class PhotoTransformState(
