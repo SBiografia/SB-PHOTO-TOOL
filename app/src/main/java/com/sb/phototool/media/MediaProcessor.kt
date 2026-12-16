@@ -17,10 +17,14 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
+import com.sb.phototool.data.DiagnosticLog
+import com.sb.phototool.data.SavedFile
 import com.sb.phototool.model.CanvasRatio
+import com.sb.phototool.model.CompressionCheckpoint
 import com.sb.phototool.model.BackgroundKind
 import com.sb.phototool.model.CollageJob
 import com.sb.phototool.model.CollageMode
@@ -52,8 +56,11 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class UserVisibleException(message: String) : Exception(message)
+
+private const val MAX_VISIBLE_DETAILS = 4
 
 data class ProcessingSummary(
     val succeeded: Int,
@@ -63,13 +70,29 @@ data class ProcessingSummary(
     val outputBytes: Long = 0,
     val measuredFiles: Int = 0,
     val compressedOriginalUris: List<String> = emptyList(),
+    /**
+     * Published MediaStore files the home screen can offer again as 보기 / 공유, in save order.
+     * Only collage and GIF (photo animation, GIF or MP4) fill this in; a compression job's up to
+     * 100 results and a split grid go straight to the gallery, so keeping their URIs would only
+     * cost memory and disk for buttons the app does not show.
+     */
+    val outputs: List<SavedFile> = emptyList(),
+    /** Next photo index of a compression batch, -1 when the job is finished. */
+    val resumeIndex: Int = -1,
 ) {
     val userMessage: String
-        get() = (when {
-            failed == 0 -> "${succeeded}개 파일을 저장했어요."
-            succeeded == 0 -> "저장하지 못했어요."
-            else -> "${succeeded}개 저장, ${failed}개를 처리하지 못했어요."
-        }) + if (details.isEmpty()) "" else details.joinToString(separator = "\n", prefix = "\n")
+        get() {
+            val headline = when {
+                failed == 0 -> "${succeeded}개 파일을 저장했어요."
+                succeeded == 0 -> "저장하지 못했어요."
+                else -> "${succeeded}개 저장, ${failed}개를 처리하지 못했어요."
+            }
+            val shown = details.take(MAX_VISIBLE_DETAILS)
+            val extra = if (details.size > MAX_VISIBLE_DETAILS) {
+                listOf("추가 안내 ${details.size - MAX_VISIBLE_DETAILS}건이 있어요. 원본은 그대로 보관해 주세요.")
+            } else emptyList()
+            return (listOf(headline) + shown + extra).joinToString(separator = "\n")
+        }
 }
 
 data class CompressionPreview(val inputBytes: Long, val outputBytes: Long, val width: Int, val height: Int, val bitmap: Bitmap, val copied: Boolean, val targetMet: Boolean, val warnings: List<String> = emptyList())
@@ -92,32 +115,50 @@ class MediaProcessor(private val context: Context) {
 
     suspend fun execute(
         job: JobSpec,
+        resume: CompressionCheckpoint = CompressionCheckpoint(),
+        deadlineMillis: Long = Long.MAX_VALUE,
         onProgress: suspend (current: Int, total: Int, label: String) -> Unit,
     ): ProcessingSummary = withContext(Dispatchers.IO) {
         when (job) {
-            is CompressJob -> compress(job, onProgress)
+            is CompressJob -> compress(job, onProgress, resume, deadlineMillis)
             is CollageJob -> createCollage(job, onProgress)
             is SplitJob -> splitImage(job, onProgress)
             is GifJob -> createGif(job, onProgress)
         }
     }
 
+    /**
+     * Compresses [job] from [resume.nextIndex] on. When [deadlineMillis] (an elapsed-realtime
+     * instant) passes between photos the batch stops and the summary reports the next index, so
+     * the worker can save a checkpoint and resume instead of losing the remaining photos to the
+     * WorkManager execution limit.
+     */
     private suspend fun compress(
         job: CompressJob,
         onProgress: suspend (Int, Int, String) -> Unit,
+        resume: CompressionCheckpoint,
+        deadlineMillis: Long,
     ): ProcessingSummary {
         require(job.uris.isNotEmpty()) { "압축할 사진을 선택해 주세요." }
-        val details = mutableListOf<String>()
-        var succeeded = 0
-        var failed = 0
-        var inputBytes = 0L
-        var outputBytes = 0L
-        var measuredFiles = 0
-        val compressedOriginalUris = mutableListOf<String>()
+        val details = resume.details.toMutableList()
+        var succeeded = resume.succeeded
+        var failed = resume.failed
+        var inputBytes = resume.inputBytes
+        var outputBytes = resume.outputBytes
+        var measuredFiles = resume.measuredFiles
+        val compressedOriginalUris = resume.compressedOriginalUris.toMutableList()
+        var index = resume.nextIndex.coerceIn(0, job.uris.size)
+        var resumeIndex = -1
 
-        job.uris.forEachIndexed { index, rawUri ->
+        while (index < job.uris.size) {
+            // At least one photo runs per batch, so a slow photo can never stall the job.
+            if (index > resume.nextIndex && SystemClock.elapsedRealtime() >= deadlineMillis) {
+                resumeIndex = index
+                break
+            }
             currentCoroutineContext().ensureActive()
             onProgress(index, job.uris.size, "사진 ${index + 1}/${job.uris.size} 처리 중")
+            val rawUri = job.uris[index]
             try {
                 val uri = Uri.parse(rawUri)
                 val sourceName = displayName(uri)
@@ -134,6 +175,8 @@ class MediaProcessor(private val context: Context) {
                     }
                     if (!prepared.targetMet) details += "$sourceName: 해상도 또는 촬영 정보 보존으로 목표 용량을 넘겼어요."
                     succeeded++
+                    // Compression results are not offered as 보기 / 공유, so the published URI is
+                    // deliberately not collected: nothing downstream would use it.
                     if (warnings.isEmpty()) compressedOriginalUris += rawUri
                 } finally {
                     prepared.file.delete()
@@ -143,13 +186,23 @@ class MediaProcessor(private val context: Context) {
                 throw cancelled
             } catch (error: Throwable) {
                 failed++
-                com.sb.phototool.data.DiagnosticLog.record(context, "compress/file_failed", "${displayNameOrFallback(rawUri)}: ${error.userMessage().take(500)}")
+                DiagnosticLog.record(context, "compress/file_failed", "${displayNameOrFallback(rawUri)}: ${error.userMessage().take(500)}")
                 details.add(0, "${displayNameOrFallback(rawUri)}: ${error.userMessage()}")
             }
+            while (details.size > MAX_RETAINED_DETAILS) details.removeAt(details.size - 1)
+            index++
         }
-        onProgress(job.uris.size, job.uris.size, "압축 완료")
-        val visibleDetails = details.take(4) + if (details.size > 4) listOf("추가 안내 ${details.size - 4}건이 있어요. 원본은 그대로 보관해 주세요.") else emptyList()
-        return ProcessingSummary(succeeded, failed, visibleDetails, inputBytes, outputBytes, measuredFiles, compressedOriginalUris.distinct())
+        if (resumeIndex < 0) onProgress(job.uris.size, job.uris.size, "압축 완료")
+        return ProcessingSummary(
+            succeeded = succeeded,
+            failed = failed,
+            details = details.toList(),
+            inputBytes = inputBytes,
+            outputBytes = outputBytes,
+            measuredFiles = measuredFiles,
+            compressedOriginalUris = compressedOriginalUris.distinct(),
+            resumeIndex = resumeIndex,
+        )
     }
 
     suspend fun previewCompression(job: CompressJob): CompressionPreview = withContext(Dispatchers.IO) {
@@ -224,7 +277,8 @@ class MediaProcessor(private val context: Context) {
         require(job.tiles.size in 1..MAX_COLLAGE_PHOTOS && job.tiles.any { it.uri.isNotBlank() }) { "콜라주는 사진 1~15장이 필요해요." }
         onProgress(0, 1, "콜라주 캔버스 준비 중")
         val firstBounds = imageBounds(Uri.parse(job.tiles.first { it.uri.isNotBlank() }.uri))
-        val (width, height) = exportDimensions(job.exportSize, job.ratio, firstBounds)
+        val (requestedWidth, requestedHeight) = exportDimensions(job.exportSize, job.ratio, firstBounds)
+        val (width, height) = canvasSizeWithinHeap(requestedWidth, requestedHeight)
         val canvasBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             val sceneCanvas = Canvas(canvasBitmap)
@@ -274,6 +328,11 @@ class MediaProcessor(private val context: Context) {
                 }
             }
             onProgress(1, 1, "콜라주 저장 중")
+            // The canvas is already filled with an opaque background, so clearing the alpha flag
+            // lets Bitmap.compress() read the canvas pixels directly. Without it flattenForJpeg()
+            // copies the whole canvas first, up to 64 MB at 4096px. A background colour that is
+            // not fully opaque keeps the old copy so the composite stays identical.
+            if (Color.alpha(job.backgroundColor) == 255) canvasBitmap.markOpaque()
             val jpegBitmap = flattenForJpeg(canvasBitmap, job.backgroundColor)
             val encoded = try {
                 encodeBitmap(
@@ -286,7 +345,7 @@ class MediaProcessor(private val context: Context) {
             } finally {
                 if (jpegBitmap !== canvasBitmap) jpegBitmap.recycleSafely()
             }
-            try {
+            val published = try {
                 publishTempFile(
                     temp = encoded.file,
                     displayName = "SBPhotoTool_collage_${System.currentTimeMillis()}.jpg",
@@ -296,7 +355,7 @@ class MediaProcessor(private val context: Context) {
             } finally {
                 encoded.file.delete()
             }
-            return ProcessingSummary(1, 0, emptyList())
+            return ProcessingSummary(1, 0, emptyList(), outputs = listOf(SavedFile(published.toString(), ImageFormat.JPEG.mimeType)))
         } finally {
             canvasBitmap.recycleSafely()
         }
@@ -359,6 +418,7 @@ class MediaProcessor(private val context: Context) {
                             prefix = "split_",
                         )
                         try {
+                            // Split tiles are not offered as 보기 / 공유, so only the save matters.
                             publishTempFile(
                                 temp = encoded.file,
                                 displayName = "${baseName}_${job.columns}x${job.rows}_${splitId}_${(index + 1).toString().padStart(2, '0')}.jpg",
@@ -430,13 +490,13 @@ class MediaProcessor(private val context: Context) {
                     encoder.finishEncoding()
                 }
             }
-            publishTempFile(
+            val published = publishTempFile(
                 temp = temp,
                 displayName = "SBPhotoTool_gif_${System.currentTimeMillis()}.gif",
                 mimeType = "image/gif",
                 album = "GIF",
             )
-            return ProcessingSummary(1, 0, emptyList())
+            return ProcessingSummary(1, 0, emptyList(), outputs = listOf(SavedFile(published.toString(), "image/gif")))
         } finally {
             temp.delete()
         }
@@ -544,13 +604,13 @@ class MediaProcessor(private val context: Context) {
             codec!!.queueInputBuffer(eosInput, 0, 0, submittedFrames * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             while (!drainEncoder(endOfStream = true)) currentCoroutineContext().ensureActive()
             check(temp.length() > 0L) { "MP4 파일을 만들지 못했어요." }
-            publishTempFile(
+            val published = publishTempFile(
                 temp = temp,
                 displayName = "SBPhotoTool_animation_${System.currentTimeMillis()}.mp4",
                 mimeType = "video/mp4",
                 album = "Animation",
             )
-            return ProcessingSummary(1, 0, emptyList())
+            return ProcessingSummary(1, 0, emptyList(), outputs = listOf(SavedFile(published.toString(), "video/mp4")))
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (error is UserVisibleException) throw error
@@ -652,25 +712,26 @@ class MediaProcessor(private val context: Context) {
             val file = encodeAtQuality(bitmap, format, DEFAULT_QUALITY, prefix)
             return EncodedFile(file, maxBytes <= 0L || file.length() <= maxBytes, false)
         }
+        return if (format == ImageFormat.PNG) encodeResizedWithinLimit(bitmap, format, maxBytes, prefix)
+        else encodeQualityWithinLimit(bitmap, format, maxBytes, prefix)
+    }
 
+    /** PNG has no quality knob, so each step encodes once and keeps shrinking until it fits. */
+    private fun encodeResizedWithinLimit(bitmap: Bitmap, format: ImageFormat, maxBytes: Long, prefix: String): EncodedFile {
         var working = bitmap
         var ownsWorking = false
         try {
             repeat(MAX_TARGET_RESIZE_STEPS) {
-                val candidate = when (format) {
-                    ImageFormat.JPEG, ImageFormat.WEBP -> bestQualityWithinLimit(working, format, maxBytes, prefix)
-                    ImageFormat.PNG -> encodeAtQuality(working, format, DEFAULT_QUALITY, prefix)
-                }
+                val candidate = encodeAtQuality(working, format, DEFAULT_QUALITY, prefix)
                 if (candidate.length() <= maxBytes) return EncodedFile(candidate, true, ownsWorking)
                 candidate.delete()
-
                 if (min(working.width, working.height) <= MIN_OUTPUT_SIDE) {
                     throw UserVisibleException("원본 형식으로 최대 용량을 맞출 수 없어요. 최대 용량을 늘려 주세요.")
                 }
                 val resized = scaleBitmap(
                     working,
-                    max(MIN_OUTPUT_SIDE, (working.width * 0.84f).roundToInt()),
-                    max(MIN_OUTPUT_SIDE, (working.height * 0.84f).roundToInt()),
+                    max(MIN_OUTPUT_SIDE, (working.width * TARGET_SIZE_STEP).roundToInt()),
+                    max(MIN_OUTPUT_SIDE, (working.height * TARGET_SIZE_STEP).roundToInt()),
                 )
                 if (ownsWorking) working.recycleSafely()
                 working = resized
@@ -682,6 +743,54 @@ class MediaProcessor(private val context: Context) {
         }
     }
 
+    /**
+     * Target-size compression for formats with a quality knob. One encode at [PROBE_QUALITY]
+     * measures how far the image is from the target, so the resolution can be estimated in a
+     * single step: JPEG/WEBP bytes grow with area, which makes the linear scale the square root
+     * of the byte ratio. Quality is then raised to the highest value that still fits the limit.
+     * The old search walked a 12-step resolution ladder with a full quality binary search on
+     * every step, which cost up to 84 encodes for one photo.
+     */
+    private fun encodeQualityWithinLimit(bitmap: Bitmap, format: ImageFormat, maxBytes: Long, prefix: String): EncodedFile {
+        var working = bitmap
+        var ownsWorking = false
+        // When the resolution estimate cannot shrink any further, the exhaustive quality search
+        // used before this change still resolves very small targets instead of failing outright.
+        fun lastResort(): EncodedFile {
+            val fallback = bestQualityWithinLimit(working, format, maxBytes, prefix)
+            if (fallback.length() <= maxBytes) return EncodedFile(fallback, true, ownsWorking)
+            fallback.delete()
+            throw UserVisibleException("원본 형식으로 최대 용량을 맞출 수 없어요. 최대 용량을 늘려 주세요.")
+        }
+        try {
+            repeat(MAX_TARGET_RESIZE_STEPS) {
+                val probe = encodeAtQuality(working, format, PROBE_QUALITY, prefix)
+                val probeBytes = probe.length()
+                if (probeBytes <= maxBytes) {
+                    val best = bestFittingQuality(working, format, maxBytes, PROBE_QUALITY, probe, prefix)
+                    if (best !== probe) probe.delete()
+                    return EncodedFile(best, true, ownsWorking)
+                }
+                probe.delete()
+                val scale = sqrt(maxBytes.toDouble() / probeBytes.toDouble())
+                    .coerceIn(TARGET_SIZE_STEP_MIN, TARGET_SIZE_STEP_MAX)
+                val nextWidth = max(MIN_OUTPUT_SIDE, (working.width * scale).roundToInt())
+                val nextHeight = max(MIN_OUTPUT_SIDE, (working.height * scale).roundToInt())
+                if (min(working.width, working.height) <= MIN_OUTPUT_SIDE ||
+                    (nextWidth >= working.width && nextHeight >= working.height)
+                ) return lastResort()
+                val resized = scaleBitmap(working, nextWidth, nextHeight)
+                if (ownsWorking) working.recycleSafely()
+                working = resized
+                ownsWorking = true
+            }
+            return lastResort()
+        } finally {
+            if (ownsWorking) working.recycleSafely()
+        }
+    }
+
+    /** Exhaustive quality search kept as the fallback for targets the estimate cannot reach. */
     private fun bestQualityWithinLimit(bitmap: Bitmap, format: ImageFormat, maxBytes: Long, prefix: String): File {
         var low = MIN_QUALITY
         var high = MAX_QUALITY
@@ -699,6 +808,38 @@ class MediaProcessor(private val context: Context) {
             }
         }
         return best ?: encodeAtQuality(bitmap, format, MIN_QUALITY, prefix)
+    }
+
+    /**
+     * Highest quality above [floorQuality] that still fits [maxBytes]. [floor] already fits, so
+     * the search only spends [QUALITY_SEARCH_STEPS] encodes on top of it.
+     */
+    private fun bestFittingQuality(
+        bitmap: Bitmap,
+        format: ImageFormat,
+        maxBytes: Long,
+        floorQuality: Int,
+        floor: File,
+        prefix: String,
+    ): File {
+        var best = floor
+        var low = floorQuality + 1
+        var high = MAX_QUALITY
+        var steps = 0
+        while (low <= high && steps < QUALITY_SEARCH_STEPS) {
+            val quality = (low + high) / 2
+            val candidate = encodeAtQuality(bitmap, format, quality, prefix)
+            if (candidate.length() <= maxBytes) {
+                if (best !== floor) best.delete()
+                best = candidate
+                low = quality + 1
+            } else {
+                candidate.delete()
+                high = quality - 1
+            }
+            steps++
+        }
+        return best
     }
 
     private fun encodeAtQuality(bitmap: Bitmap, format: ImageFormat, quality: Int, prefix: String): File {
@@ -909,6 +1050,38 @@ class MediaProcessor(private val context: Context) {
 
     private fun flattenForJpeg(source: Bitmap, background: Int): Bitmap = if (source.hasAlpha()) flattenedCopy(source, background) else source
 
+    /**
+     * ARGB_8888 reports an alpha channel even when every pixel is opaque, which made
+     * flattenForJpeg() duplicate a full canvas before every collage save. Clearing the flag keeps
+     * the encoded result identical and lets the encoder read the canvas in place. Devices that
+     * reject the flag simply fall back to the copy.
+     */
+    private fun Bitmap.markOpaque() {
+        if (isRecycled || !hasAlpha()) return
+        try {
+            setHasAlpha(false)
+        } catch (_: RuntimeException) {
+            // Keep the previous behaviour: flattenForJpeg() copies the canvas instead.
+        }
+    }
+
+    /**
+     * Keeps a collage canvas inside this device's heap. The canvas holds one ARGB pixel per
+     * point while a photo and encoder buffers are alive next to it, so the full 4096px grid is
+     * only used when the heap has room for it.
+     */
+    private fun canvasSizeWithinHeap(width: Int, height: Int): Pair<Int, Int> {
+        val pixels = width.toLong() * height.toLong()
+        val heapPixels = Runtime.getRuntime().maxMemory() / CANVAS_HEAP_DIVISOR / BYTES_PER_PIXEL
+        if (pixels <= heapPixels.coerceAtLeast(MIN_CANVAS_PIXELS)) return width to height
+        val budget = heapPixels.coerceAtLeast(MIN_CANVAS_PIXELS).toDouble()
+        val scale = sqrt(budget / pixels.toDouble())
+        val safeWidth = max(MIN_OUTPUT_SIDE, (width * scale).roundToInt())
+        val safeHeight = max(MIN_OUTPUT_SIDE, (height * scale).roundToInt())
+        DiagnosticLog.record(context, "collage/canvas_limited", "${width}x$height -> ${safeWidth}x$safeHeight")
+        return safeWidth to safeHeight
+    }
+
     private fun blurredBackdrop(source: Bitmap, width: Int, height: Int): Bitmap {
         val miniWidth = max(24, width / 28)
         val miniHeight = max(24, height / 28)
@@ -1006,8 +1179,16 @@ class MediaProcessor(private val context: Context) {
         const val MIN_OUTPUT_SIDE = 64
         const val MAX_TARGET_RESIZE_STEPS = 12
         const val DEFAULT_QUALITY = 92
+        const val PROBE_QUALITY = 85
+        const val QUALITY_SEARCH_STEPS = 4
         const val MIN_QUALITY = 12
+        const val TARGET_SIZE_STEP = 0.84
+        const val TARGET_SIZE_STEP_MIN = 0.2
+        const val TARGET_SIZE_STEP_MAX = 0.95
         const val MAX_QUALITY = 96
-
+        const val MAX_RETAINED_DETAILS = 40
+        const val CANVAS_HEAP_DIVISOR = 6L
+        const val BYTES_PER_PIXEL = 4L
+        const val MIN_CANVAS_PIXELS = 1_000_000L
     }
 }

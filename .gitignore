@@ -11,4 +11,6 @@ app/build/
 *.apk
 *.aab
 *.idsig
+app/release/output-metadata.json
+app/release/baselineProfiles/
 

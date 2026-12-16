@@ -77,8 +77,10 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
     LaunchedEffect(sheet) { if (sheet == DesignSheet.ALIGN || sheet == DesignSheet.LAYERS) closeSheet() }
     val bgUri = job.background.uri.takeIf { job.background.kind == BackgroundKind.PHOTO || job.background.kind == BackgroundKind.BLUR }
     val keys = (job.tiles.map { it.uri }.filter { it.isNotBlank() } + listOfNotNull(bgUri?.takeIf { it.isNotBlank() })).toSet()
-    val budget = editorPreviewPixelBudget(keys.size + 1)
-    val previews = remember(budget) { mutableStateMapOf<String, EditorPreviewState>() }
+    val previewBudget = editorPreviewPixelBudget(keys.size + 1)
+    // The cache must outlive photo-count changes. Keying remember() on the pixel budget rebuilt
+    // the map whenever a slot was added or removed, which re-decoded every preview of the draft.
+    val previews = remember { mutableStateMapOf<String, EditorPreviewState>() }
     var bgImage by remember { mutableStateOf<Bitmap?>(null) }
     var bgReady by remember { mutableStateOf(false) }
     val aspect = job.ratio.ratio ?: job.freeformCanvasAspect ?: job.tiles.firstOrNull { it.uri.isNotBlank() }?.let {
@@ -98,12 +100,26 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
         selected = if (multi) selected.filter { it in photoIds } else selected.take(1)
     }
     LaunchedEffect(sheet, selected, multi) { if (sheet == DesignSheet.ROTATE && photoIds.isEmpty() && !multi) closeSheet() }
-    LaunchedEffect(keys, budget, retry) {
-        previews.keys.toList().filter { it !in keys }.forEach(previews::remove)
+    LaunchedEffect(keys, previewBudget, retry) {
+        // Free previews whose photo left the document, then keep every entry that still fits the
+        // budget so only genuinely new (or now too large) previews are decoded again.
+        val orphans = mutableListOf<Bitmap>()
+        previews.keys.toList().filter { it !in keys }.forEach { stale ->
+            (previews.remove(stale) as? EditorPreviewState.Ready)?.bitmap?.let { orphans += it }
+        }
+        if (orphans.isNotEmpty()) {
+            // The frame that still draws the previous map ends before these bitmaps are freed.
+            withFrameNanos { }
+            orphans.forEach { bitmap ->
+                // The background can share the preview instance, so only orphans are recycled.
+                if (bitmap !== bgImage && !bitmap.isRecycled) bitmap.recycle()
+            }
+        }
         for (key in keys) {
-            if (previews[key] is EditorPreviewState.Ready) continue
+            val cached = previews[key]
+            if (cached is EditorPreviewState.Ready && cached.bitmap.width.toLong() * cached.bitmap.height <= previewBudget) continue
             previews[key] = EditorPreviewState.Loading
-            val result = withContext(Dispatchers.IO) { loadEditorPreview(context, Uri.parse(key), "collage-design", HIGH_QUALITY_PREVIEW_MAX_EDGE, budget) }
+            val result = withContext(Dispatchers.IO) { loadEditorPreview(context, Uri.parse(key), "collage-design", HIGH_QUALITY_PREVIEW_MAX_EDGE, previewBudget) }
             ensureActive(); previews[key] = result
         }
     }

@@ -51,6 +51,8 @@ import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Splitscreen
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -64,6 +66,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -88,6 +92,9 @@ import androidx.work.workDataOf
 import com.sb.phototool.data.DiagnosticLog
 import com.sb.phototool.data.JobStore
 import com.sb.phototool.data.CompressionOriginalStore
+import com.sb.phototool.data.OutputStore
+import com.sb.phototool.data.SavedFile
+import com.sb.phototool.data.SavedOutputIntents
 import com.sb.phototool.media.MAX_COLLAGE_PHOTOS
 import com.sb.phototool.media.decodeStillBitmap
 import com.sb.phototool.media.CompressionOriginalArchive
@@ -112,6 +119,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, SETTINGS }
 private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS }
@@ -122,15 +130,29 @@ internal sealed interface EditorPreviewState {
 }
 
 class MainActivity : ComponentActivity() {
+    /** Set when a completion notification is tapped, so the last saved files stay reachable. */
+    private val requestedOutputJobId = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ToolboxApp() }
+        requestedOutputJobId.value = intent?.getStringExtra(EXTRA_OUTPUT_JOB_ID)
+        setContent { ToolboxApp(requestedOutputJobId) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedOutputJobId.value = intent.getStringExtra(EXTRA_OUTPUT_JOB_ID)
+    }
+
+    companion object {
+        const val EXTRA_OUTPUT_JOB_ID = "com.sb.phototool.extra.OUTPUT_JOB_ID"
     }
 }
 
 @Composable
-private fun ToolboxApp() {
+private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableState<String?>) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val workManager = remember { WorkManager.getInstance(context) }
@@ -241,6 +263,9 @@ private fun ToolboxApp() {
         val request = OneTimeWorkRequestBuilder<ToolboxWorker>()
             .setInputData(workDataOf(ToolboxWorker.KEY_JOB_ID to job.id))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            // A long compression pauses itself before the execution limit and asks to continue;
+            // a short linear backoff keeps that hand-over quick.
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
             .build()
         workManager.enqueueUniqueWork("photo-tool-${job.id}", ExistingWorkPolicy.KEEP, request)
         activeWorkId = request.id
@@ -268,6 +293,32 @@ private fun ToolboxApp() {
         workManager.getWorkInfoByIdFlow(id).collectLatest { value = it }
     }
 
+    var savedOutputs by remember { mutableStateOf<List<SavedFile>>(emptyList()) }
+    val requestedOutput by requestedOutputJobId
+    val savedOutputJobId = workInfo?.outputData?.getString(ToolboxWorker.KEY_OUTPUT_JOB_ID) ?: requestedOutput
+    LaunchedEffect(savedOutputJobId) {
+        savedOutputs = savedOutputJobId?.let { jobId -> OutputStore(context).load(jobId) }.orEmpty()
+    }
+
+    fun openSavedFile(file: SavedFile) {
+        try {
+            context.startActivity(SavedOutputIntents.view(file))
+        } catch (failure: Exception) {
+            DiagnosticLog.recordException(context, "outputs/view", failure)
+            transientMessage = "이 파일을 열 수 있는 앱을 찾지 못했어요. 갤러리에서 확인해 주세요."
+        }
+    }
+
+    fun shareSavedFiles(files: List<SavedFile>) {
+        val share = SavedOutputIntents.share(files) ?: return
+        try {
+            context.startActivity(Intent.createChooser(share, "저장한 파일 공유"))
+        } catch (failure: Exception) {
+            DiagnosticLog.recordException(context, "outputs/share", failure)
+            transientMessage = "공유 화면을 열지 못했어요."
+        }
+    }
+
     ToolboxTheme {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             when (screen) {
@@ -275,6 +326,9 @@ private fun ToolboxApp() {
                     onOpen = { screen = it },
                     onOpenSettings = { screen = Screen.SETTINGS },
                     workInfo = workInfo,
+                    savedOutputs = savedOutputs,
+                    onViewOutput = { file -> openSavedFile(file) },
+                    onShareOutputs = { files -> shareSavedFiles(files) },
                     onCancel = {
                         activeWorkId?.let(workManager::cancelWorkById)
                         activeJobId?.let { jobId ->
@@ -368,6 +422,9 @@ private fun HomeScreen(
     onOpen: (Screen) -> Unit,
     onOpenSettings: () -> Unit,
     workInfo: WorkInfo?,
+    savedOutputs: List<SavedFile>,
+    onViewOutput: (SavedFile) -> Unit,
+    onShareOutputs: (List<SavedFile>) -> Unit,
     onCancel: () -> Unit,
     message: String?,
     onDismissMessage: () -> Unit,
@@ -397,7 +454,10 @@ private fun HomeScreen(
             ToolCard("사진 분할", "인스타그램 격자", Icons.Outlined.Splitscreen, Modifier.weight(1f)) { onOpen(Screen.SPLIT) }
             ToolCard("GIF · MP4 만들기", "사진 애니메이션", Icons.Outlined.AutoAwesomeMotion, Modifier.weight(1f)) { onOpen(Screen.GIF) }
         }
-        WorkStatusCard(workInfo, onCancel, compressionCleanup)
+        WorkStatusCard(workInfo, savedOutputs, onViewOutput, onShareOutputs, onCancel, compressionCleanup)
+        if (workInfo == null && savedOutputs.isNotEmpty()) {
+            SavedOutputCard(savedOutputs, onViewOutput, onShareOutputs)
+        }
         if (message != null) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -436,7 +496,57 @@ private fun ToolCard(title: String, subtitle: String, icon: androidx.compose.ui.
 }
 
 @Composable
-private fun WorkStatusCard(workInfo: WorkInfo?, onCancel: () -> Unit, compressionCleanup: @Composable (String) -> Unit) {
+private fun SavedOutputCard(
+    savedOutputs: List<SavedFile>,
+    onViewOutput: (SavedFile) -> Unit,
+    onShareOutputs: (List<SavedFile>) -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.SaveAlt, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Text("최근 저장", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            }
+            OutputActions(savedOutputs, onViewOutput, onShareOutputs)
+        }
+    }
+}
+
+@Composable
+private fun OutputActions(
+    savedOutputs: List<SavedFile>,
+    onViewOutput: (SavedFile) -> Unit,
+    onShareOutputs: (List<SavedFile>) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { onViewOutput(savedOutputs.first()) }, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Outlined.Visibility, null)
+            Spacer(Modifier.width(6.dp))
+            Text("보기")
+        }
+        Button(onClick = { onShareOutputs(savedOutputs) }, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Outlined.Share, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (savedOutputs.size > 1) "전체 공유" else "공유")
+        }
+    }
+    Text(
+        if (savedOutputs.size > 1) "${savedOutputs.size}개 파일을 저장했어요. 보기는 첫 번째 파일을 엽니다." else "저장한 파일을 바로 열거나 공유할 수 있어요.",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun WorkStatusCard(
+    workInfo: WorkInfo?,
+    savedOutputs: List<SavedFile>,
+    onViewOutput: (SavedFile) -> Unit,
+    onShareOutputs: (List<SavedFile>) -> Unit,
+    onCancel: () -> Unit,
+    compressionCleanup: @Composable (String) -> Unit,
+) {
     if (workInfo == null) return
     val running = workInfo.state == WorkInfo.State.RUNNING || workInfo.state == WorkInfo.State.ENQUEUED
     val current = workInfo.progress.getInt(ToolboxWorker.KEY_CURRENT, 0)
@@ -454,6 +564,9 @@ private fun WorkStatusCard(workInfo: WorkInfo?, onCancel: () -> Unit, compressio
             val measured = workInfo.outputData.getInt(ToolboxWorker.KEY_MEASURED_FILES, 0)
             if (!running && measured > 0) {
                 Text("${measured}장 합계: ${formatBytes(workInfo.outputData.getLong(ToolboxWorker.KEY_INPUT_BYTES, 0))} → ${formatBytes(workInfo.outputData.getLong(ToolboxWorker.KEY_OUTPUT_BYTES, 0))}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+            }
+            if (workInfo.state == WorkInfo.State.SUCCEEDED && savedOutputs.isNotEmpty()) {
+                OutputActions(savedOutputs, onViewOutput, onShareOutputs)
             }
             if (workInfo.state == WorkInfo.State.SUCCEEDED) {
                 workInfo.outputData.getString(ToolboxWorker.KEY_COMPRESSION_JOB_ID)?.takeIf {
