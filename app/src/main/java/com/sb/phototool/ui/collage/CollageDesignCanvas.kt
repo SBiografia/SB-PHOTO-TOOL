@@ -69,7 +69,10 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
             if ((onlyPhotos && e.kind != DesignElementKind.PHOTO) || (job.placementLocked && e.kind == DesignElementKind.DECORATION)) false else {
                 val r = if (e.kind == DesignElementKind.PHOTO) bounds[e.index] else e.frame.let { PhotoRect(it.left * pixels.width, it.top * pixels.height, it.right * pixels.width, it.bottom * pixels.height) }
                 val p = rotatePoint(point, Offset((r.left + r.right) / 2, (r.top + r.bottom) / 2), -e.rotation)
-                if (e.kind == DesignElementKind.PHOTO) shapeContains(job.tiles[e.index].shape, r.width, r.height, p.x - r.left, p.y - r.top)
+                if (e.kind == DesignElementKind.PHOTO) r.containsPoint(p.x, p.y) &&
+                    shapeContains(job.tiles[e.index].shape, r.width, r.height, p.x - r.left, p.y - r.top)
+                else if (e.kind == DesignElementKind.PHOTO_DATE && bounds[e.index].slanted)
+                    bounds[e.index].containsPoint(point.x, point.y) && p.x in r.left..r.right && p.y in r.top..r.bottom
                 else p.x in r.left..r.right && p.y in r.top..r.bottom
             }
         }
@@ -194,8 +197,13 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                     collageDesignElements(job, aspect).filter { it.id in selectedIds }.forEach { e ->
                         val r = if (e.kind == DesignElementKind.PHOTO) bounds[e.index].let { RectF(it.left, it.top, it.right, it.bottom) }
                             else e.frame.let { RectF(it.left * size.width, it.top * size.height, it.right * size.width, it.bottom * size.height) }
-                        val saved = c.nativeCanvas.save(); c.nativeCanvas.rotate(e.rotation, r.centerX(), r.centerY()); c.nativeCanvas.drawRect(r, p)
+                        val saved = c.nativeCanvas.save()
+                        c.nativeCanvas.rotate(e.rotation, r.centerX(), r.centerY())
+                        if (e.kind == DesignElementKind.PHOTO && bounds[e.index].slanted)
+                            c.nativeCanvas.drawPath(bounds[e.index].slantedPath(), p)
+                        else c.nativeCanvas.drawRect(r, p)
                         if (cropping && e.kind == DesignElementKind.PHOTO) {
+                            if (bounds[e.index].slanted) c.nativeCanvas.clipPath(bounds[e.index].slantedPath())
                             for (i in 1..2) { c.nativeCanvas.drawLine(r.left + r.width() * i / 3, r.top, r.left + r.width() * i / 3, r.bottom, p); c.nativeCanvas.drawLine(r.left, r.top + r.height() * i / 3, r.right, r.top + r.height() * i / 3, p) }
                         }
                         c.nativeCanvas.restoreToCount(saved)
@@ -224,7 +232,7 @@ internal fun CollageDesignCanvas(editor: CollageEditorState, previews: Map<Strin
                         })
                 }
                 val selected = elements.singleOrNull { it.id in selectedIds }
-                if (selected?.kind == DesignElementKind.PHOTO && !multiSelect && job.mode == CollageMode.LAYOUT && !job.placementLocked && !job.tiles[selected.index].locked && !galleryActive)
+                if (selected?.kind == DesignElementKind.PHOTO && !multiSelect && job.canEditGrid() && !job.tiles[selected.index].locked && !galleryActive)
                     GridBoundaryHandles(editor, selected.index, pixels)
                 if (selected != null && !multiSelect && !galleryActive &&
                     ((selected.kind == DesignElementKind.PHOTO_DATE && !job.tiles[selected.index].locked) ||

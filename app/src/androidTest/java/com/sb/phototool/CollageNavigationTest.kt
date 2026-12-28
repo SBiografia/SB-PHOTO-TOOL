@@ -184,6 +184,37 @@ class CollageNavigationTest {
         compose.onNodeWithTag("design-save").assertIsEnabled()
     }
 
+    @Test fun batchWatermarkFromHomePublishesCopiesAndOffersGroupSharing() {
+        fun outputs() = buildSet {
+            val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            context.contentResolver.query(collection, arrayOf("_id"),
+                "relative_path = ? AND is_pending = 0 AND _display_name LIKE ?",
+                arrayOf("Pictures/SB PHOTO TOOL/Watermark/", "gallery-qa-%"), null)!!.use {
+                while (it.moveToNext()) add(ContentUris.withAppendedId(collection, it.getLong(0)))
+            }
+        }
+        val before = outputs()
+        try {
+            compose.onNodeWithText("일괄 워터마크").performScrollTo().performClick()
+            compose.onNodeWithText("선택하기").performClick()
+            openAlbum()
+            choose(photos.last())
+            choose(photos[14])
+            compose.onNodeWithTag("gallery_confirm").performClick()
+            compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("SB")
+            compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag("tool-save") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("tool-save").performClick()
+            compose.waitUntil(45_000) { compose.onAllNodesWithText("전체 공유").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("보기").assertIsDisplayed()
+            assertEquals(2, (outputs() - before).size)
+            photos.takeLast(2).forEach { uri ->
+                context.contentResolver.openFileDescriptor(uri, "r")!!.use { check(it.statSize > 0) }
+            }
+        } finally {
+            (outputs() - before).forEach { context.contentResolver.delete(it, null, null) }
+        }
+    }
+
     @Test fun splitUsesSingleSelection_andResetOnHome() {
         compose.onNodeWithText("사진 분할").performClick()
         compose.onAllNodesWithText("사진 선택").onFirst().performClick()

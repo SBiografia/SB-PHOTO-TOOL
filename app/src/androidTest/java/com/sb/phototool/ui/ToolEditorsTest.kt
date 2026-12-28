@@ -106,7 +106,8 @@ class ToolEditorsTest {
         compose.onNodeWithText("해상도", substring = false).performClick()
         compose.onNodeWithText("크기 유지").performClick()
         compose.onNodeWithText("용량", substring = false).performClick()
-        compose.onNodeWithText("제한 없음").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("직접 입력").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("직접 입력 · KB").performScrollTo().performTextReplacement("0")
         compose.onNodeWithText("1장 테스트").performClick()
         compose.waitUntil(25_000) { compose.onAllNodesWithText("재압축 없이 그대로 복사됩니다.").fetchSemanticsNodes().isNotEmpty() }
         screenshot("02-compress-result")

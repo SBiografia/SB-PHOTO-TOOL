@@ -42,6 +42,8 @@ import java.util.UUID
 import kotlin.math.min
 import kotlin.math.sqrt
 
+private const val FRAME_PREVIEW_BUDGET = 12 * 1024 * 1024
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GifEditorScreen(
@@ -65,13 +67,20 @@ fun GifEditorScreen(
     var selected by rememberSaveable { mutableIntStateOf(0) }
     var retry by remember { mutableIntStateOf(0) }
     val photos = remember { mutableStateMapOf<Uri, EditorPreviewState>() }
-    val keys = photoUris.toSet()
-    val edgeBudget = min(512, sqrt(12.0 * 1024 * 1024 / (keys.size.coerceAtLeast(1) * 4)).toInt()).coerceAtLeast(128)
+    val keys = remember(photoUris) { photoUris.toSet() }
+    val bytesPerPreview = FRAME_PREVIEW_BUDGET / keys.size.coerceAtLeast(1)
+    val edgeBudget = min(512, sqrt(bytesPerPreview / 4.0).toInt()).coerceAtLeast(128)
     val timeline = rememberLazyListState()
 
     LaunchedEffect(keys, edgeBudget, retry) {
-        photos.clear()
+        photos.keys.toList().forEach { uri ->
+            val image = (photos[uri] as? EditorPreviewState.Ready)?.bitmap
+            if (uri !in keys || image == null || image.allocationByteCount > bytesPerPreview) {
+                photos.remove(uri)
+            }
+        }
         for (uri in keys) {
+            if (uri in photos) continue
             val loaded = withContext(Dispatchers.IO) { loadEditorPreview(context, uri, "gif", edgeBudget) }
             ensureActive()
             photos[uri] = loaded
@@ -84,15 +93,15 @@ fun GifEditorScreen(
         selected = selected.coerceIn(0, (photoUris.size - 1).coerceAtLeast(0))
         frame = selected
     }
-    LaunchedEffect(playing, delayMs, photoUris, ready) {
+    val timing = remember(photoUris.size, delayMs, outputFormat) { animationTiming(photoUris.size, delayMs, outputFormat) }
+    LaunchedEffect(playing, timing.intervalMs, photoUris, ready) {
         if (playing && ready) while (true) {
-            delay(delayMs.toLong())
+            delay(timing.intervalMs)
             frame = (frame + 1) % photoUris.size
         }
     }
     LaunchedEffect(selected) { if (selected in photoUris.indices) timeline.animateScrollToItem(selected) }
 
-    val duration = photoUris.size * delayMs.toLong()
     val edgeValue = edge.toIntOrNull()
     val valid = ready && edgeValue != null && edgeValue in 160..1920 && delayMs in 20..2000 &&
         (outputFormat == GifOutputFormat.MP4 || forever || repeats.toIntOrNull() in 1..100)
@@ -126,7 +135,7 @@ fun GifEditorScreen(
                     if (playing) "미리보기 일시정지" else "미리보기 재생", Modifier.size(36.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text("${gifTime(duration)} · ${photoUris.size}프레임")
+                Text("${gifTime(timing.durationMs)} · ${timing.frames}프레임")
                 ToolHint(if (photoUris.isEmpty()) "사진을 선택해 주세요" else "${(frame + 1).coerceAtMost(photoUris.size)} / ${photoUris.size} · 미리보기는 반복 재생")
             }
         }
@@ -178,6 +187,9 @@ fun GifEditorScreen(
                     Choices(listOf(100, 300, 500, 1000), delayMs, { gifTime(it.toLong()) }, { delayMs = it })
                     CompactSlider("장당 간격", gifTime(delayMs.toLong()), delayMs.toFloat(),
                         { delayMs = ((it / 10).toInt() * 10).coerceIn(20, 2000) }, 20f..2000f)
+                    if (outputFormat == GifOutputFormat.MP4) {
+                        ToolHint("MP4는 ${MP4_EDITOR_FPS} FPS에 맞춰 한 장당 ${gifTime(timing.intervalMs)}로 저장돼요.")
+                    }
                 }
                 2 -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -203,7 +215,7 @@ fun GifEditorScreen(
                         Choices(listOf(android.graphics.Color.WHITE, android.graphics.Color.BLACK), background,
                             { if (it == android.graphics.Color.WHITE) "흰색" else "검정" }, { background = it })
                     }
-                    ToolHint(if (outputFormat == GifOutputFormat.MP4) "MP4는 12 FPS 동영상으로 저장돼요." else "GIF는 첫 사진 비율에 맞춰 저장돼요.")
+                    ToolHint(if (outputFormat == GifOutputFormat.MP4) "MP4는 ${MP4_EDITOR_FPS} FPS 동영상으로 저장돼요." else "GIF는 첫 사진 비율에 맞춰 저장돼요.")
                 }
             }
         }
@@ -214,7 +226,7 @@ fun GifEditorScreen(
                     id = UUID.randomUUID().toString(),
                     uris = photoUris.map(Uri::toString),
                     outputFormat = outputFormat,
-                    fps = 12,
+                    fps = MP4_EDITOR_FPS,
                     targetLongEdge = edgeValue ?: 720,
                     loopCount = if (outputFormat == GifOutputFormat.GIF && !forever) repeats.toInt() else 0,
                     photoDelayMs = delayMs,

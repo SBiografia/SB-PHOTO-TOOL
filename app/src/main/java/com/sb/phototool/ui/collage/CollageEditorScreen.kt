@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import com.sb.phototool.data.CollageSettingsStore
 import com.sb.phototool.media.applyCollageTemplate
 import com.sb.phototool.model.JobSpec
+import kotlinx.coroutines.delay
 
 internal val EditorAccent = Color(0xFF80A7FF)
 
@@ -63,13 +64,14 @@ fun CollageEditorScreen(uris: List<Uri>, onBack: () -> Unit, onPick: () -> Unit,
  *
  * The effect keys on the remembered values, not on the whole document: moving or
  * zooming a photo never touches this file, and a boundary or slider drag only
- * writes while the value it produces is actually different.
+ * flushes its final values on leaving the editor.
  */
 @Composable
 private fun RememberCollageSettings(editor: CollageEditorState) {
     val context = LocalContext.current
     val store = remember(context) { CollageSettingsStore(context) }
     var remembered by remember { mutableStateOf(store.load()) }
+    var saved by remember { mutableStateOf(remembered) }
     val job = editor.document
     val edits = listOf(
         job.ratio, job.gapPercent, job.cornerPercent, job.backgroundColor,
@@ -78,8 +80,17 @@ private fun RememberCollageSettings(editor: CollageEditorState) {
     )
     LaunchedEffect(edits) {
         val next = remembered.rememberFrom(job)
-        if (next == remembered) return@LaunchedEffect
         remembered = next
-        store.save(next)
+        if (next != saved) {
+            delay(300)
+            store.save(next)
+            saved = next
+        }
+    }
+    DisposableEffect(editor, store) {
+        onDispose {
+            val latest = remembered.rememberFrom(editor.document)
+            if (latest != saved) store.save(latest)
+        }
     }
 }

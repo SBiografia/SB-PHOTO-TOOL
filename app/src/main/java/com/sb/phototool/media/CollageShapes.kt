@@ -8,6 +8,14 @@ import com.sb.phototool.model.PhotoShape
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal fun PhotoRect.slantedPath() = Path().apply {
+    moveTo(left + topLeftCut, top)
+    lineTo(right, top)
+    lineTo(right - bottomRightCut, bottom)
+    lineTo(left, bottom)
+    close()
+}
+
 fun collageShapePath(shape: PhotoShape, bounds: RectF, cornerRadius: Float = 0f): Path {
     val p = Path()
     when (shape) {
@@ -53,6 +61,7 @@ fun collageShapePath(shape: PhotoShape, bounds: RectF, cornerRadius: Float = 0f)
 
 fun shapeContains(shape: PhotoShape, width: Float, height: Float, x: Float, y: Float): Boolean {
     if (x < 0f || y < 0f || x > width || y > height || width <= 0f || height <= 0f) return false
+    if (shape == PhotoShape.RECTANGLE) return true
     val scale = 1000f / maxOf(width, height)
     val w = (width * scale).toInt().coerceAtLeast(1); val h = (height * scale).toInt().coerceAtLeast(1)
     val region = Region().apply { setPath(collageShapePath(shape, RectF(0f, 0f, w.toFloat(), h.toFloat())), Region(0, 0, w + 1, h + 1)) }

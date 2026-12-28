@@ -38,6 +38,42 @@ class CollageDesignInteractionTest {
         bitmap.recycle()
     }
 
+    @Test fun responsiveLayoutThenManualSplitAndMerge_preservePhotosAndUndo() {
+        val uri = source().toString()
+        val editor = CollageEditorState.create(List(3) { uri })
+        val original = editor.document.tiles
+        compose.setContent { MaterialTheme { CollageDesignStudio(editor, {}, {}, {}) } }
+        ready()
+        compose.onNodeWithTag("design-tool-레이아웃").performScrollTo().performClick()
+        compose.onNodeWithTag("collage-adaptive-justified").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle {
+            assertEquals("justified", editor.document.layoutId)
+            assertTrue(validCollageCells(editor.document.customCells, 3))
+        }
+        compose.onNodeWithTag("collage-manual").performClick()
+        compose.onNodeWithTag("collage-slot-1").performClick()
+        compose.onNodeWithTag("collage-hero").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(heroCells(3, 1, 1f), editor.document.customCells)
+        }
+        compose.onNodeWithTag("collage-split-x").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(4, editor.document.tiles.size)
+            assertTrue(editor.document.tiles.last().uri.isBlank())
+        }
+        compose.onNodeWithTag("collage-slot-3").performScrollTo().performClick()
+        compose.onNodeWithTag("collage-merge-1").performScrollTo().performClick()
+        compose.onNodeWithTag("collage-slot-1").assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(original, editor.document.tiles)
+            assertEquals(heroCells(3, 1, 1f), editor.document.customCells)
+            editor.undo()
+            assertEquals(4, editor.document.tiles.size)
+            editor.redo()
+            assertEquals(original, editor.document.tiles)
+        }
+    }
+
     @Test fun doubleTapAndLongPressSwap_respectPhotoLocksAndKeepGridFrames() {
         val uri = source().toString()
         val editor = CollageEditorState.create(listOf(uri,uri)).also { state ->
@@ -67,6 +103,8 @@ class CollageDesignInteractionTest {
         val uri = source().toString(); val editor = CollageEditorState.create(listOf(uri))
         val library = com.sb.phototool.data.CollageLibrary(context)
         val previous = library.list().map { it.id }.toSet()
+        val name = "계측 테스트 초안 " + System.nanoTime()
+        val label = "$name · 초안"
         compose.setContent { MaterialTheme {
             var open by remember { mutableStateOf(false) }
             CollageDesignStudio(editor,{},{},{},onLibrary={ open=true })
@@ -74,20 +112,27 @@ class CollageDesignInteractionTest {
         } }
         try {
             ready(); compose.onNodeWithTag("design-tool-보관함").performScrollTo().performClick()
-            compose.onNodeWithText("저장 이름").performTextInput("계측 테스트 초안")
+            compose.onNodeWithText("저장 이름").performTextInput(name)
             Espresso.closeSoftKeyboard()
             compose.onNodeWithText("초안 저장").performScrollTo().performClick()
-            compose.waitUntil(15_000) { compose.onAllNodesWithText("계측 테스트 초안 · 초안").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
             screenshot("manual-library")
-            compose.onNodeWithText("계측 테스트 초안 · 초안").performScrollTo().performClick()
+            compose.onNodeWithText(label).performScrollTo().performClick()
             ready()
             compose.runOnIdle { assertNotEquals(uri,editor.document.tiles[0].uri) }
             compose.onNodeWithTag("design-tool-보관함").performScrollTo().performClick()
-            compose.onAllNodesWithText("삭제").onFirst().performScrollTo().performClick()
-            compose.onAllNodesWithText("삭제").onLast().performClick()
-            compose.waitUntil(15_000) { library.list().none { it.id !in previous } }
+            val remove = hasText("삭제") and hasAnySibling(hasText(label)) and isEnabled()
+            compose.waitUntil(15_000) { compose.onAllNodes(remove).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(remove).performScrollTo().performClick()
+            compose.onNodeWithText("${name}을 삭제할까요?", substring = true).assertExists()
+            compose.onNode(hasText("삭제") and hasAnyAncestor(hasAnyDescendant(hasText("보관함 항목 삭제")))).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodes(hasText("닫기") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(library.list().none { it.name == name })
             compose.onNodeWithText("닫기").performClick(); ready()
-        } finally { library.list().filter { it.id !in previous }.forEach { library.delete(it.id) } }
+        } finally { library.list().filter { it.id !in previous && it.name == name }.forEach { library.delete(it.id) } }
     }
 
     @Test fun lockedTemplateCropsPhoto_unlockAllowsIndependentMoveScaleRotate_andUndoRestoresEachGesture() {

@@ -206,7 +206,11 @@ class CollageEditorTest {
         val uris = photos(3); var submitted: CollageJob? = null
         val restoration = StateRestorationTester(compose)
         restoration.setContent { CollageEditorScreen(uris, {}, {}, { submitted = it as CollageJob }) }
-        waitForPhotos(); compose.onNodeWithTag("design-mode-FREEFORM").performClick().assertIsSelected()
+        waitForPhotos()
+        tool("비율")
+        compose.onNodeWithText("9:16").performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithTag("design-mode-FREEFORM").performClick().assertIsSelected()
         compose.onNodeWithTag("design-element-photo-0").performClick()
         tool("정밀 조정"); compose.onNodeWithTag("photo-crop-1:1").performScrollTo().performClick()
         compose.onNodeWithContentDescription("사진 확대").performSemanticsAction(SemanticsActions.SetProgress) { it(1.6f) }
@@ -218,7 +222,11 @@ class CollageEditorTest {
         compose.runOnIdle {
             val job = requireNotNull(submitted); assertEquals(CollageMode.FREEFORM,job.mode)
             assertTrue(job.tiles[0].locked); assertEquals(1.6f,job.tiles[0].zoom,.01f)
-            val f = freeformFrame(job,0); assertEquals(f.right-f.left,f.bottom-f.top,.001f)
+            assertEquals(CanvasRatio.STORY, job.ratio)
+            val frame = freeformFrame(job, 0)
+            // Coordinates are fractions of different sides of the canvas.
+            val aspect = (frame.right - frame.left) * 9f / (16f * (frame.bottom - frame.top))
+            assertEquals(1f, aspect, .001f)
         }
     }
 

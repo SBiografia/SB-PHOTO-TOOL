@@ -17,8 +17,18 @@ data class CompressionCheckpoint(
     val outputBytes: Long = 0,
     val measuredFiles: Int = 0,
     val compressedOriginalUris: List<String> = emptyList(),
+    val publishingUri: String? = null,
+    val publishingHash: String? = null,
+    val publishingInputBytes: Long = 0,
+    val publishingOutputBytes: Long = 0,
 ) {
     fun encode(): String = JSONObject().apply {
+        if (publishingUri != null) {
+            put("publishingUri", publishingUri)
+            put("publishingHash", publishingHash)
+            put("publishingInputBytes", publishingInputBytes)
+            put("publishingOutputBytes", publishingOutputBytes)
+        }
         put("nextIndex", nextIndex)
         put("succeeded", succeeded)
         put("failed", failed)
@@ -37,6 +47,10 @@ data class CompressionCheckpoint(
                 return List(array.length()) { array.getString(it) }
             }
             return CompressionCheckpoint(
+                publishingUri = root.optString("publishingUri").takeIf { it.isNotBlank() },
+                publishingHash = root.optString("publishingHash").takeIf { it.isNotBlank() },
+                publishingInputBytes = root.optLong("publishingInputBytes", 0),
+                publishingOutputBytes = root.optLong("publishingOutputBytes", 0),
                 nextIndex = root.optInt("nextIndex", 0),
                 succeeded = root.optInt("succeeded", 0),
                 failed = root.optInt("failed", 0),

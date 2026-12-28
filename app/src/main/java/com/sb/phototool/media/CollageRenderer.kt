@@ -23,6 +23,8 @@ fun drawCollagePhoto(
     val frameRotates = !clipToDestination
     val outerSave = canvas.save()
     if (clipToDestination) canvas.clipRect(bounds)
+    val slant = if (destination.slanted) destination.slantedPath() else null
+    if (slant != null) canvas.clipPath(slant)
     if (frameRotates) canvas.rotate(tile.frameRotation, bounds.centerX(), bounds.centerY())
     val matte = minOf(bounds.width(), bounds.height()) * tile.matte.coerceIn(0f, .2f)
     val bottom = bounds.height() * tile.bottomMatte.coerceIn(0f, .3f)
@@ -51,11 +53,13 @@ fun drawCollagePhoto(
     })
     canvas.restoreToCount(photoSave)
     if (borderWidth > 0f) {
-        canvas.drawPath(clip, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = borderColor
             strokeWidth = borderWidth * 2f
-        })
+        }
+        canvas.drawPath(clip, stroke)
+        if (slant != null) canvas.drawPath(slant, stroke)
     }
     canvas.restoreToCount(outerSave)
 }

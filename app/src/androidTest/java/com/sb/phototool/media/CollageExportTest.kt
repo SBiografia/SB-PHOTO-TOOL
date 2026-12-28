@@ -22,6 +22,57 @@ import kotlin.math.abs
 class CollageExportTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun slantedBoundaryAndFilmPerforations_matchTheSavedJpeg() = runBlocking {
+        val images = listOf(Color.RED, Color.BLUE).map { color ->
+            Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        }
+        val sources = images.map { image ->
+            File.createTempFile("layout-style-", ".png", context.cacheDir).apply {
+                outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            }
+        }
+        val tiles = sources.map { TileTransform(Uri.fromFile(it).toString()) }
+        val photos = tiles.map { it.uri }.zip(images).toMap()
+        val preview = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val outputs = mutableListOf<Uri>()
+        try {
+            for (layout in listOf(DIAGONAL_LAYOUT, FILM_LAYOUT)) {
+                val job = CollageJob("style", tiles, CanvasRatio.SQUARE, 0f, 0f, Color.WHITE,
+                    ExportSize(ExportSizeMode.CUSTOM, 512), layoutId = layout)
+                drawCollageComposition(Canvas(preview), job, 256f, 256f, photos::get)
+                val summary = MediaProcessor(context).execute(JobCodec.decode(JobCodec.encode(job))) { _, _, _ -> }
+                val uri = Uri.parse(summary.outputs.single().uri)
+                outputs += uri
+                val jpeg = context.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
+                try {
+                    assertEquals(512, jpeg.width)
+                    fun verify(x: Int, y: Int, color: Int) {
+                        assertEquals(color, preview.getPixel(x, y))
+                        val actual = jpeg.getPixel(2 * x, 2 * y)
+                        val error = abs(Color.red(actual) - Color.red(color)) + abs(Color.green(actual) - Color.green(color)) +
+                            abs(Color.blue(actual) - Color.blue(color))
+                        assertTrue("Layout $layout at ($x,$y) $actual", error < 36)
+                    }
+                    if (layout == DIAGONAL_LAYOUT) {
+                        // The same x crosses from one photo to the other down the sloped seam.
+                        verify(140, 32, Color.RED)
+                        verify(140, 224, Color.BLUE)
+                    } else {
+                        verify(128, 64, Color.RED)
+                        verify(128, 192, Color.BLUE)
+                        verify(2, 15, 0xFF202123.toInt())
+                        verify(7, 14, 0xFFECE7D9.toInt())
+                    }
+                } finally { jpeg.recycle() }
+            }
+        } finally {
+            outputs.forEach { context.contentResolver.delete(it, null, null) }
+            images.forEach(Bitmap::recycle)
+            sources.forEach { it.delete() }
+            preview.recycle()
+        }
+    }
+
     private fun fixture(index: Int): Pair<Uri, Bitmap> {
         val bitmap = Bitmap.createBitmap(240, 400, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

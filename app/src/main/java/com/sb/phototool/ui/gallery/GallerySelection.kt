@@ -1,10 +1,17 @@
 package com.sb.phototool.ui.gallery
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.lifecycle.ViewModel
 
 internal class GallerySelection : ViewModel() {
     val photos = mutableStateListOf<GalleryPhoto>()
+    private val orderByUri by derivedStateOf {
+        buildMap { photos.forEachIndexed { index, photo -> put(photo.uri, index + 1) } }
+    }
+
+    fun orderOf(uri: String): Int = orderByUri[uri] ?: 0
     private var session: String? = null
     private var limit = 1
 

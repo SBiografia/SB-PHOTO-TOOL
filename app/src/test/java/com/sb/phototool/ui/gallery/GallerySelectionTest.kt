@@ -16,9 +16,13 @@ class GallerySelectionTest {
     @Test fun deselectThenReselectUsesNewOrderAndNoDuplicates() {
         val selection = GallerySelection().apply { beginSession("test", 9) }
         repeat(3) { selection.toggle(photo(it)) }
+        assertEquals(2, selection.orderOf(photo(1).uri))
         selection.toggle(photo(1))
+        assertEquals(0, selection.orderOf(photo(1).uri))
+        assertEquals(2, selection.orderOf(photo(2).uri))
         selection.toggle(photo(1))
         selection.setSelected(photo(2), true)
+        assertEquals(3, selection.orderOf(photo(1).uri))
         assertEquals(listOf(photo(0), photo(2), photo(1)), selection.photos.toList())
     }
     @Test fun singlePhotoReplacesSelection() {

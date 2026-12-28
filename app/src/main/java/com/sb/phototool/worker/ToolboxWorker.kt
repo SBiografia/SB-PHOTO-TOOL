@@ -36,12 +36,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
- * Only a collage or a GIF / animation result is offered again as 보기 / 공유. Compression and
+ * A photo edit, collage or animation result is offered again as 보기 / 공유. Compression and
  * split write their files to the gallery and stop there, so they never keep a saved-output
  * record and their completion notification carries no 공유 action.
  */
 private val JobSpec.offersSavedOutputs: Boolean
-    get() = type == JobType.COLLAGE || type == JobType.GIF
+    get() = type != JobType.COMPRESS && type != JobType.SPLIT
 
 class ToolboxWorker(
     appContext: Context,
@@ -50,18 +50,23 @@ class ToolboxWorker(
     override suspend fun getForegroundInfo(): ForegroundInfo = createForegroundInfo("작업 준비 중", 0, 1)
 
     override suspend fun doWork(): Result {
-        val jobId = inputData.getString(KEY_JOB_ID) ?: return Result.failure()
+        val jobId = inputData.getString(KEY_JOB_ID)?.takeIf(JobStore::isValidId) ?: return Result.failure()
         val store = JobStore(applicationContext)
-        val job = store.load(jobId) ?: return Result.failure(workDataOf(KEY_MESSAGE to "작업 정보를 찾을 수 없어요."))
+        val job = try {
+            store.load(jobId)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            DiagnosticLog.record(applicationContext, "worker/invalid_job", error.javaClass.simpleName)
+            store.remove(jobId)
+            null
+        } ?: return Result.failure(workDataOf(KEY_MESSAGE to "작업 정보를 읽을 수 없어요. 사진을 다시 선택해 주세요."))
         return try {
             DiagnosticLog.record(applicationContext, "worker/${job.type}", "started")
             setForeground(createForegroundInfo("작업 준비 중", 0, 1))
             if (job is CompressJob) runCompression(job, store) else runOnce(job, store)
         } catch (cancelled: CancellationException) {
             DiagnosticLog.record(applicationContext, "worker/${job.type}", "cancelled")
-            withContext(NonCancellable) {
-                store.remove(jobId)
-            }
+            // WorkManager can stop and reschedule us. Explicit cancellation removes the job in the UI.
             throw cancelled
         } catch (error: Throwable) {
             // A thrown Error (an out-of-memory bitmap, for example) must not leave the job
@@ -92,22 +97,10 @@ class ToolboxWorker(
             job = job,
             resume = checkpoint,
             deadlineMillis = deadline,
+            checkpoint = { store.commitCheckpoint(job.id, it) },
         ) { current, total, label -> report(label, current, total) }
 
         if (summary.resumeIndex >= 0) {
-            store.saveCheckpoint(
-                job.id,
-                CompressionCheckpoint(
-                    nextIndex = summary.resumeIndex,
-                    succeeded = summary.succeeded,
-                    failed = summary.failed,
-                    details = summary.details,
-                    inputBytes = summary.inputBytes,
-                    outputBytes = summary.outputBytes,
-                    measuredFiles = summary.measuredFiles,
-                    compressedOriginalUris = summary.compressedOriginalUris,
-                ),
-            )
             DiagnosticLog.record(applicationContext, "worker/${job.type}", "batch_paused; next=${summary.resumeIndex}/${job.uris.size}")
             report("다음 사진부터 이어서 처리할게요 (${summary.resumeIndex}/${job.uris.size})", summary.resumeIndex, job.uris.size)
             return Result.retry()
@@ -126,7 +119,6 @@ class ToolboxWorker(
                 DiagnosticLog.recordException(applicationContext, "compress/archive_save", failure)
             }
         }
-        // 보기 / 공유 exists for collage and GIF only, so the other types store nothing here.
         val savedOutputs = if (job.offersSavedOutputs) summary.outputs else emptyList<SavedFile>()
         if (savedOutputs.isNotEmpty()) {
             try {
@@ -156,7 +148,12 @@ class ToolboxWorker(
         )
     }
 
+    private var lastReport = -1L
+
     private suspend fun report(label: String, current: Int, total: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (current in 1 until total && lastReport >= 0 && now - lastReport < 250L) return
+        lastReport = now
         val safeTotal = total.coerceAtLeast(1)
         setProgress(workDataOf(KEY_CURRENT to current, KEY_TOTAL to safeTotal, KEY_LABEL to label))
         setForeground(createForegroundInfo(label, current, safeTotal))

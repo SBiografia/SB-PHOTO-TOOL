@@ -12,20 +12,20 @@ import androidx.exifinterface.media.ExifInterface
 import kotlin.math.max
 
 /** Decodes the still-image portion of common images and Motion Photos. */
-internal fun decodeStillBitmap(context: Context, uri: Uri, maxEdge: Int, maxPixels: Long): Bitmap {
+internal fun decodeStillBitmap(context: Context, uri: Uri, maxEdge: Int, maxPixels: Long, mutable: Boolean = false): Bitmap {
     require(maxEdge > 0 && maxPixels > 0)
     val resolver = context.contentResolver
-    var imageDecoderFailure: Exception? = null
-    try {
+    val imageDecoderFailure = try {
         val source = ImageDecoder.createSource(resolver, uri)
         return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             val (width, height) = previewDimensions(info.size.width, info.size.height, maxEdge, maxPixels)
             decoder.setTargetSize(width, height)
+            decoder.isMutableRequired = mutable
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     } catch (error: Exception) {
-        imageDecoderFailure = error
+        error
     }
 
     try {
@@ -35,6 +35,7 @@ internal fun decodeStillBitmap(context: Context, uri: Uri, maxEdge: Int, maxPixe
         val sampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge, maxPixels)
         val options = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
+            inMutable = mutable
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
@@ -43,7 +44,7 @@ internal fun decodeStillBitmap(context: Context, uri: Uri, maxEdge: Int, maxPixe
         if (oriented !== raw) raw.recycle()
         return oriented
     } catch (fallback: Exception) {
-        imageDecoderFailure?.let(fallback::addSuppressed)
+        fallback.addSuppressed(imageDecoderFailure)
         throw fallback
     }
 }

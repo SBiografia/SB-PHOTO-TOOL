@@ -55,6 +55,26 @@ class ImageMetadataTest {
         assertArrayEquals(fixture("resized-be.tiff"), Tiff(fixture("original-be.tiff")).dimensions(120, 200))
     }
 
+    @Test fun tiffReadAndDimensionPatchLeaveSourceBufferUnchanged() {
+        val original = fixture("original-le.tiff")
+        val tiff = Tiff(original)
+        val timestamp = tiff.strings()
+        tiff.dimensions(123, 456)
+        assertEquals(timestamp, tiff.strings())
+        assertArrayEquals(fixture("original-le.tiff"), original)
+        assertArrayEquals(fixture("resized-le.tiff"), tiff.dimensions(120, 200))
+    }
+
+    @Test fun oversizedXmpAfterDimensionUpdateNeverReplacesTheDestination() {
+        val prefix = "http://ns.adobe.com/xap/1.0/\u0000<x tiff:ImageWidth='1'/>".toByteArray()
+        val xmp = prefix + ByteArray(65533 - prefix.size) { 32 }
+        val source = ImageMetadata.read(file(jpeg(225 to xmp)))
+        val destination = file(jpeg())
+        val before = destination.readBytes()
+        assertThrows(IllegalStateException::class.java) { source.restoreTo(destination, 4096, 2048) }
+        assertArrayEquals(before, destination.readBytes())
+    }
+
     @Test fun dates_haveExplicitZoneAndUnroundedOriginalFraction() {
         val meta = ImageMetadata.read(file(jpeg(225 to exif())))
         assertEquals(Instant.parse("2026-10-31T18:04:05.123Z").toEpochMilli(), meta.captureTimeMillis())
@@ -85,6 +105,51 @@ class ImageMetadataTest {
         val output = file(jpeg())
         source.restoreTo(output, 240, 400)
         source.verify(ImageMetadata.read(output))
+    }
+
+    @Test fun jpeg_blockBoundariesRetainEscapesRestartsAndProgressiveSegments() {
+        val jpeg = bytes { out ->
+            out.writeShort(0xffd8)
+            out.writeShort(0xffda)
+            out.writeShort(2)
+            fun boundary(marker: Int) {
+                out.write(ByteArray(65535 - out.size() % 65536) { 23 })
+                out.writeShort(0xff00 or marker)
+            }
+            boundary(0)
+            boundary(0xd7)
+            boundary(0xff)
+            out.writeByte(0xed)
+            out.writeShort(5)
+            out.write(byteArrayOf(9, 8, 7))
+            out.writeShort(0xffda)
+            out.writeShort(2)
+            boundary(0xd9)
+        }
+        val source = ImageMetadata.read(file(jpeg))
+        source.checkRecompressionSupport()
+        assertArrayEquals(byteArrayOf(9, 8, 7), source.blocks.single().data)
+        assertThrows(java.io.EOFException::class.java) { ImageMetadata.read(file(jpeg.copyOf(jpeg.size - 1))) }
+    }
+
+    @Test fun jpeg_blockScannerCountsOnlyConsumedBytesAndPreservesTail() {
+        val data = ByteArray(65535) + byteArrayOf(-1, -39, 42, 43, 44)
+        JpegInput(data.inputStream()).use {
+            assertEquals(0xd9, it.entropyMarker())
+            assertEquals(65537L, it.count)
+            assertArrayEquals(byteArrayOf(42, 43, 44), it.readBytes())
+            assertEquals(data.size.toLong(), it.count)
+        }
+    }
+
+    @Test fun jpeg_inMemoryWinnerRestoresMetadataWithoutAnIntermediateEncodedFile() {
+        val source = ImageMetadata.read(file(jpeg(225 to exif())))
+        val expected = file(jpeg(224 to "encoder header".toByteArray()))
+        val raw = expected.readBytes()
+        val output = file(byteArrayOf())
+        source.restoreTo(expected, 120, 200)
+        source.restoreTo(output, 120, 200, raw.inputStream())
+        assertArrayEquals(expected.readBytes(), output.readBytes())
     }
 
     @Test fun jpeg_refusesToSilentlyDropMotionPhotoTrailer() {

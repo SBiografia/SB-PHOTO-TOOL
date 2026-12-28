@@ -293,6 +293,7 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                             }
                             StudioButton("사진 교체", Icons.Outlined.PhotoLibrary, enabled = !allLocked && photoIds.size == 1) { chooseSlot(photoIndices.first()) }
                             StudioButton("교환", Icons.Outlined.SwapHoriz, enabled = !allLocked && photoIds.size == 1 && job.tiles.size > 1) { swapSource = photoIds.singleOrNull() }
+                            StudioButton("배치", Icons.Outlined.GridView, enabled = photoIds.size == 1) { sheet = DesignSheet.LAYOUT }
                             StudioButton(
                                 if (editablePhotos.any { it.uri.isNotBlank() } &&
                                     editablePhotos.filter { it.uri.isNotBlank() }.all { it.dateText != null }) "날짜/시간 수정" else "날짜/시간 추가",
@@ -406,15 +407,9 @@ internal fun CollageDesignStudio(editor: CollageEditorState, onBack: () -> Unit,
                 }
                 DesignSheet.LAYOUT -> {
                     Text("레이아웃", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                    Text("배치 그림을 눌러 비교하세요. 사진·보정은 유지됩니다.")
-                    Box(Modifier.fillMaxWidth().height(220.dp)) { LayoutPanel(job) { layout ->
-                        val aspects = previews.mapNotNull { (key, p) -> (p as? EditorPreviewState.Ready)?.bitmap?.let { key to it.width.toFloat() / it.height } }.toMap()
-                        editor.update(resetPhotoDatePositions(
-                            changeCollageMode(job, CollageMode.LAYOUT, aspect, aspects)
-                                .copy(layoutId = layout.id, customCells = emptyList(), templateId = null, placementLocked = false),
-                            aspect,
-                        ))
-                    } }
+                    CollageArrangementPanel(job, aspect, previews, photoIndices.singleOrNull()) { next ->
+                        editor.update(adjustOriginalCanvas(next))
+                    }
                 }
                 null -> Unit
             }

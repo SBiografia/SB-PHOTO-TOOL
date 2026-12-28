@@ -5,10 +5,13 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
@@ -58,20 +61,32 @@ internal class GalleryRepository(private val context: Context) {
 
     fun clearThumbnails() = thumbnails.evictAll()
 
+    fun observeChanges(onChanged: () -> Unit): (() -> Unit)? {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = onChanged()
+        }
+        try {
+            resolver.registerContentObserver(collection, true, observer)
+        } catch (_: SecurityException) {
+            return null
+        }
+        return { resolver.unregisterContentObserver(observer) }
+    }
+
     private fun visibleSelection(): String = "${MediaStore.Images.Media.SIZE} > 0 AND ${MediaStore.Images.Media.IS_PENDING} = 0" +
         if (Build.VERSION.SDK_INT >= 30) " AND ${MediaStore.Images.Media.IS_TRASHED} = 0" else ""
 
     suspend fun albums(): List<GalleryAlbum> = withContext(Dispatchers.IO) {
-        val counts = linkedMapOf<String, GalleryAlbum>()
+        class Counter(val name: String, var count: Int = 0)
+        val counts = linkedMapOf<String, Counter>()
         resolver.query(collection, arrayOf(MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME), visibleSelection(), null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
                 currentCoroutineContext().ensureActive()
                 val id = cursor.getString(0) ?: continue
-                val previous = counts[id]
-                counts[id] = GalleryAlbum(id, cursor.getString(1) ?: "이름 없는 앨범", (previous?.count ?: 0) + 1)
+                counts.getOrPut(id) { Counter(cursor.getString(1) ?: "이름 없는 앨범") }.count++
             }
-        }
-        counts.values.sortedBy { it.name.lowercase() }
+        } ?: error("앨범 목록을 읽지 못했어요. 다시 시도해 주세요.")
+        counts.map { (id, counter) -> GalleryAlbum(id, counter.name, counter.count) }.sortedBy { it.name.lowercase() }
     }
 
     suspend fun page(albumId: String?, favorites: Boolean, after: GalleryPhoto?, sort: GallerySort = GallerySort.RECENT,
@@ -120,6 +135,7 @@ internal class GalleryRepository(private val context: Context) {
                     } catch (_: Exception) {
                         decodeStillBitmap(context, uri, 384, 384L * 384)
                     }
+                    currentCoroutineContext().ensureActive()
                     thumbnails.put(photo.uri, bitmap)
                     bitmap
                 } catch (cancelled: CancellationException) {
@@ -135,15 +151,22 @@ internal class GalleryRepository(private val context: Context) {
     }
 
     suspend fun unavailable(photos: List<GalleryPhoto>): Set<String> = withContext(Dispatchers.IO) {
-        photos.filter { photo ->
+        var firstError: Exception? = null
+        val unavailable = mutableSetOf<String>()
+        for (photo in photos) {
             currentCoroutineContext().ensureActive()
-            try {
-                resolver.openFileDescriptor(Uri.parse(photo.uri), "r")?.use { false } ?: true
+            val accessible = try {
+                resolver.openFileDescriptor(Uri.parse(photo.uri), "r")?.use { true } ?: false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                DiagnosticLog.recordException(context, "gallery/read", error)
-                true
+                if (firstError == null) firstError = error
+                false
             }
-        }.mapTo(mutableSetOf()) { it.uri }
+            if (!accessible) unavailable += photo.uri
+        }
+        firstError?.let { DiagnosticLog.recordException(context, "gallery/read", it) }
+        unavailable
     }
 
     private companion object { const val PAGE_SIZE = 120 }

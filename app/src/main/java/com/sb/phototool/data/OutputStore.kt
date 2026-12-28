@@ -10,7 +10,7 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * Keeps the published files of the most recent finished collage and GIF jobs so the home screen
+ * Keeps the published files of the most recent finished photo edit, collage and animation jobs so the home screen
  * can offer "보기 / 공유" without relying on WorkManager output data size limits. Compression and
  * split results are not stored here. Only MediaStore locations are kept, never file contents.
  */
@@ -18,6 +18,7 @@ class OutputStore(context: Context) {
     private val directory = File(context.filesDir, "saved-outputs").apply { mkdirs() }
 
     suspend fun save(jobId: String, files: List<SavedFile>) = withContext(Dispatchers.IO) {
+        require(JobStore.isValidId(jobId))
         lock.withLock {
             val target = File(directory, "$jobId.json")
             if (files.isEmpty()) {
@@ -38,6 +39,7 @@ class OutputStore(context: Context) {
     }
 
     suspend fun load(jobId: String): List<SavedFile> = withContext(Dispatchers.IO) {
+        if (!JobStore.isValidId(jobId)) return@withContext emptyList()
         lock.withLock {
             val raw = runCatching {
                 AtomicFile(File(directory, "$jobId.json")).readFully().toString(Charsets.UTF_8)
@@ -55,7 +57,7 @@ class OutputStore(context: Context) {
     private companion object {
         val lock = Mutex()
 
-        /** Only the last few collage / GIF jobs are offered on the home screen. */
+        /** Only the last few shareable jobs are offered on the home screen. */
         const val MAX_ENTRIES = 10
     }
 }

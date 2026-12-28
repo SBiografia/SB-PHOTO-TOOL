@@ -212,6 +212,57 @@ class CompressionMetadataTest {
         } finally { cleanup() }
     }
 
+    @Test fun percentPreviewFromLargePhotoUsesSourceDimensionsAndNeverDeletesSource() = runBlocking {
+        try {
+            val original = source()
+            val large = Bitmap.createBitmap(4608, 3456, Bitmap.Config.RGB_565)
+            try {
+                large.eraseColor(Color.BLUE)
+                original.outputStream().use { assertTrue(large.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
+            } finally { large.recycle() }
+            val before = original.readBytes()
+            val processor = MediaProcessor(context)
+            val preview = processor.previewCompression(job(original, maxBytes = 0).copy(percent = 70))
+            try {
+                assertEquals(3226, preview.width)
+                assertEquals(2419, preview.height)
+                assertFalse(preview.copied)
+            } finally { preview.bitmap.recycle() }
+            val copy = processor.previewCompression(job(original, ResizeMode.NONE, maxBytes = 0))
+            try {
+                assertTrue(copy.copied)
+                assertEquals(4608, copy.width)
+                assertEquals(3456, copy.height)
+            } finally { copy.bitmap.recycle() }
+            assertArrayEquals(before, original.readBytes())
+        } finally { cleanup() }
+    }
+
+    @Test fun checkpointFailureDiscardsPendingCopyAndPreservesOriginal() = runBlocking {
+        try {
+            val original = source()
+            val bytes = original.readBytes()
+            val storage = CompressionStorage(context)
+            var pending: Uri? = null
+            storage.stage(Uri.fromFile(original), original.name, true).use { source ->
+                try {
+                    storage.publish(source.file, source, true) { uri, hash ->
+                        pending = uri
+                        assertEquals(1L, longValue(uri, MediaStore.MediaColumns.IS_PENDING))
+                        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(bytes), hash)
+                        error("checkpoint failed")
+                    }
+                    fail("Expected a checkpoint failure")
+                } catch (failure: UserVisibleException) {
+                    assertTrue(failure.message.orEmpty().contains("checkpoint failed"))
+                }
+            }
+            val uri = requireNotNull(pending)
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { assertFalse(it.moveToFirst()) }
+            assertArrayEquals(bytes, original.readBytes())
+        } finally { cleanup() }
+    }
+
     @Test fun missingZone_isReportedWithoutAddingAnInventedOffset() = runBlocking {
         try {
             val original = source(zoned = false)

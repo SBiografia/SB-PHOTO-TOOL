@@ -81,7 +81,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
+import android.provider.DocumentsContract
+import androidx.compose.material.icons.outlined.Grid4x4
+import androidx.compose.material.icons.outlined.BrandingWatermark
+import androidx.compose.material.icons.outlined.ContentCut
+import com.sb.phototool.model.JobType
+import com.sb.phototool.ui.editor.PhotoEditScreen
 import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -121,8 +126,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, SETTINGS }
-private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS }
+private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, MOSAIC, WATERMARK, CUTOUT, SETTINGS }
+private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS, EDIT, WATERMARK, LOGO }
 internal sealed interface EditorPreviewState {
     data object Loading : EditorPreviewState
     data class Ready(val bitmap: Bitmap) : EditorPreviewState
@@ -226,7 +231,12 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
     var splitUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var gifPhotoUris by rememberSaveable { mutableStateOf<List<Uri>>(emptyList()) }
 
+    var editUris by rememberSaveable { mutableStateOf<List<Uri>>(emptyList()) }
+    var logo by rememberSaveable { mutableStateOf<Uri?>(null) }
+
     fun returnToHome() {
+        editUris = emptyList()
+        logo = null
         if (screen == Screen.COLLAGE) {
             // The collage draft saver includes selected photo URIs, so discard it with the selection.
             editorStateHolder.removeState("collage")
@@ -270,7 +280,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
         workManager.enqueueUniqueWork("photo-tool-${job.id}", ExistingWorkPolicy.KEEP, request)
         activeWorkId = request.id
         activeJobId = job.id
-        transientMessage = "백그라운드 처리를 시작했어요."
+        transientMessage = null
     }
 
     val notificationPermission = rememberLauncherForActivityResult(RequestPermission()) {
@@ -294,7 +304,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
     }
 
     var savedOutputs by remember { mutableStateOf<List<SavedFile>>(emptyList()) }
-    val requestedOutput by requestedOutputJobId
+    val requestedOutput = requestedOutputJobId.value?.takeIf(JobStore::isValidId)
     val savedOutputJobId = workInfo?.outputData?.getString(ToolboxWorker.KEY_OUTPUT_JOB_ID) ?: requestedOutput
     LaunchedEffect(savedOutputJobId) {
         savedOutputs = savedOutputJobId?.let { jobId -> OutputStore(context).load(jobId) }.orEmpty()
@@ -348,7 +358,10 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                     CollageEditorScreen(
                         uris = collageUris,
                         selectionRevision = collageSelectionRevision,
-                        onBack = ::returnToHome,
+                        onBack = {
+                            returnToHome()
+                            scope.launch { com.sb.phototool.data.CollageLibrary(context).releaseOpenPhotos() }
+                        },
                         onPick = { galleryTarget = PickerTarget.COLLAGE },
                         onSubmit = { job -> submit(job); returnToHome() },
                     )
@@ -390,14 +403,23 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                     onSubmit = { submit(it); returnToHome() },
                 ) }
 
+                Screen.MOSAIC, Screen.WATERMARK, Screen.CUTOUT -> PhotoEditScreen(
+                    type = JobType.valueOf(screen.name),
+                    uris = editUris, logo = logo,
+                    onPick = { galleryTarget = if (screen == Screen.WATERMARK) PickerTarget.WATERMARK else PickerTarget.EDIT },
+                    onPickLogo = { galleryTarget = PickerTarget.LOGO },
+                    onBack = ::returnToHome,
+                    onSubmit = { submit(it); returnToHome() },
+                )
+
                 Screen.SETTINGS -> SettingsScreen(onBack = { screen = Screen.HOME })
             }
             galleryTarget?.let { target ->
                 PhotoGalleryPicker(
                     maxSelection = when (target) {
                         PickerTarget.COLLAGE -> MAX_COLLAGE_PHOTOS
-                        PickerTarget.SPLIT -> 1
-                        PickerTarget.GIF_PHOTOS -> 100
+                        PickerTarget.SPLIT, PickerTarget.EDIT, PickerTarget.LOGO -> 1
+                        PickerTarget.GIF_PHOTOS, PickerTarget.WATERMARK -> 100
                         PickerTarget.COMPRESS -> MAX_COMPRESSION_PHOTOS
                     },
                     onDismiss = { galleryTarget = null },
@@ -407,6 +429,8 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                             PickerTarget.COLLAGE -> { collageUris = uris; collageSelectionRevision++ }
                             PickerTarget.COMPRESS -> { compressFolder = null; compressUris.clear(); compressUris.addAll(uris) }
                             PickerTarget.SPLIT -> splitUri = uris.single()
+                            PickerTarget.EDIT, PickerTarget.WATERMARK -> editUris = uris
+                            PickerTarget.LOGO -> logo = uris.single()
                             PickerTarget.GIF_PHOTOS -> gifPhotoUris = uris
                         }
                         galleryTarget = null
@@ -435,7 +459,6 @@ private fun HomeScreen(
         modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
                 Text("SB PHOTO TOOL", fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.8).sp)
@@ -443,6 +466,18 @@ private fun HomeScreen(
             }
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Outlined.Settings, contentDescription = "설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        WorkStatusCard(workInfo, savedOutputs, onViewOutput, onShareOutputs, onCancel, compressionCleanup)
+        if (workInfo == null && savedOutputs.isNotEmpty()) {
+            SavedOutputCard(savedOutputs, onViewOutput, onShareOutputs)
+        }
+        if (message != null) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    IconButton(onClick = onDismissMessage) { Text("닫기") }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -454,15 +489,21 @@ private fun HomeScreen(
             ToolCard("사진 분할", "인스타그램 격자", Icons.Outlined.Splitscreen, Modifier.weight(1f)) { onOpen(Screen.SPLIT) }
             ToolCard("GIF · MP4 만들기", "사진 애니메이션", Icons.Outlined.AutoAwesomeMotion, Modifier.weight(1f)) { onOpen(Screen.GIF) }
         }
-        WorkStatusCard(workInfo, savedOutputs, onViewOutput, onShareOutputs, onCancel, compressionCleanup)
-        if (workInfo == null && savedOutputs.isNotEmpty()) {
-            SavedOutputCard(savedOutputs, onViewOutput, onShareOutputs)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            ToolCard("모자이크", "손으로 칠해 가리기", Icons.Outlined.Grid4x4, Modifier.weight(1f)) { onOpen(Screen.MOSAIC) }
+            ToolCard("일괄 워터마크", "글자 · 로고 최대 100장", Icons.Outlined.BrandingWatermark, Modifier.weight(1f)) { onOpen(Screen.WATERMARK) }
         }
-        if (message != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    IconButton(onClick = onDismissMessage) { Text("닫기") }
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable { onOpen(Screen.CUTOUT) },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                ToolIcon(Icons.Outlined.ContentCut)
+                Column {
+                    Text("배경 제거", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Text("자동 선택 · 투명 PNG", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -478,19 +519,24 @@ private fun HomeScreen(
 @Composable
 private fun ToolCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
     Card(
-        modifier = modifier.heightIn(min = 154.dp).clickable(onClick = onClick),
+        modifier = modifier.heightIn(min = 134.dp).clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(24.dp),
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(46.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(25.dp))
-                }
-            }
-            Spacer(Modifier.height(20.dp))
+        Column(Modifier.padding(16.dp)) {
+            ToolIcon(icon)
+            Spacer(Modifier.height(12.dp))
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ToolIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(42.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -588,7 +634,6 @@ private fun WorkStatusCard(
 
 
 internal fun loadEditorPreview(context: Context, uri: Uri, surface: String, maxEdge: Int = EDITOR_PREVIEW_MAX_EDGE, maxPixels: Long = maxEdge.toLong() * maxEdge): EditorPreviewState {
-    DiagnosticLog.record(context, "preview/$surface", "decode_started")
     return try {
         val bitmap = try {
             decodeEditorPreviewWithImageDecoder(context, uri, maxEdge, maxPixels)
@@ -596,7 +641,6 @@ internal fun loadEditorPreview(context: Context, uri: Uri, surface: String, maxE
             DiagnosticLog.recordException(context, "preview/$surface/memory_fallback", memoryError)
             decodeEditorPreviewWithImageDecoder(context, uri, (maxEdge / 2).coerceAtLeast(1), (maxPixels / 4).coerceAtLeast(1))
         }
-        DiagnosticLog.record(context, "preview/$surface", "decode_ready=${bitmap.width}x${bitmap.height}")
         EditorPreviewState.Ready(bitmap)
     } catch (error: Exception) {
         DiagnosticLog.recordException(context, "preview/$surface", error)
@@ -763,25 +807,40 @@ private fun SectionTitle(text: String) {
 }
 
 private suspend fun collectImagesInTree(context: Context, treeUri: Uri, includeChildren: Boolean): List<Uri> = withContext(Dispatchers.IO) {
-    val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
-    val results = mutableListOf<Uri>()
-    val scanContext = currentCoroutineContext()
-    fun visit(folder: DocumentFile) {
-        folder.listFiles().forEach { file ->
-            scanContext.ensureActive()
-            when {
-                file.isDirectory && includeChildren -> visit(file)
-                file.isFile && (file.type?.startsWith("image/") == true || file.name?.matches(Regex(".*\\.(jpe?g|png|webp|heic)$", RegexOption.IGNORE_CASE)) == true) -> {
-                    check(results.size < MAX_COMPRESSION_PHOTOS) {
+    val folders = ArrayDeque<String>()
+    folders.add(DocumentsContract.getTreeDocumentId(treeUri))
+    val visited = hashSetOf<String>()
+    val results = linkedSetOf<Uri>()
+    val extension = Regex(".*\\.(jpe?g|png|webp|heic)$", RegexOption.IGNORE_CASE)
+    val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+    while (folders.isNotEmpty()) {
+        currentCoroutineContext().ensureActive()
+        val id = folders.removeFirst()
+        if (!visited.add(id)) continue
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, id)
+        val cursor = context.contentResolver.query(children, columns, null, null, null)
+            ?: error("폴더를 읽지 못했어요. 사진 접근 권한을 확인해 주세요.")
+        cursor.use {
+            val doc = it.getColumnIndexOrThrow(columns[0])
+            val mime = it.getColumnIndexOrThrow(columns[1])
+            val name = it.getColumnIndexOrThrow(columns[2])
+            while (it.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val child = it.getString(doc) ?: continue
+                val type = it.getString(mime)
+                if (type == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (includeChildren) folders.add(child)
+                } else if (type?.startsWith("image/") == true || it.getString(name)?.matches(extension) == true) {
+                    results += DocumentsContract.buildDocumentUriUsingTree(treeUri, child)
+                    check(results.size <= MAX_COMPRESSION_PHOTOS) {
                         "한 번에 최대 ${MAX_COMPRESSION_PHOTOS}장까지 압축할 수 있어요. 사진 선택에서 나누어 선택해 주세요."
                     }
-                    results += file.uri
                 }
             }
         }
     }
-    visit(root)
-    results
+    results.toList()
 }
 
 @Composable

@@ -105,8 +105,10 @@ fun ToolDock(
     val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 700
     val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var collapsed by rememberSaveable { mutableStateOf(false) }
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxSize()) {
+    // A weighted dock must release its height to the preview when minimized.
+    val dockModifier = if (fillRemaining && collapsed) Modifier else modifier
+    Surface(dockModifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(if (fillRemaining && !collapsed) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 tabs.forEachIndexed { index, title ->
                     TextButton(onClick = { collapsed = false; onTab(index) }, modifier = Modifier.weight(1f).height(48.dp).semantics { this.selected = selected == index }) {
@@ -120,7 +122,7 @@ fun ToolDock(
                 (if (fillRemaining) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().height(when {
                     keyboardOpen -> if (compact) 104.dp else 110.dp
                     compact && short -> 96.dp
-                    compact -> 116.dp
+                    compact -> 160.dp
                     short -> 112.dp
                     else -> 200.dp
                 }))

@@ -1,8 +1,8 @@
 package com.sb.phototool.media
 
-import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -28,14 +28,14 @@ internal class ImageMetadata private constructor(
 ) {
     internal data class Block(val kind: String, val data: ByteArray)
 
-    val originalDate: String? get() = exifValues()[0x9003]
+    val originalDate: String? get() = captureFields[0x9003]
     val hasGainMap: Boolean get() = hdr != null
     internal val gainMapBytes: ByteArray? get() = hdr?.auxiliary
     internal val samsungBytes: ByteArray? get() = sef?.bytes
     val preservationWarnings: List<String> get() = if (sef?.hasEditingData == true) listOf("삼성 편집 데이터는 보존했지만 갤러리 재편집 기능은 실기기 확인이 필요해요.") else emptyList()
 
     fun captureTimeMillis(): Long? {
-        val values = exifValues()
+        val values = captureFields
         val date = values[0x9003] ?: return null
         val offset = values[0x9011] ?: return null
         return try {
@@ -45,16 +45,23 @@ internal class ImageMetadata private constructor(
         } catch (_: RuntimeException) { null }
     }
 
-    private fun exifValues(): Map<Int, String> = blocks.firstOrNull { isExif(it) }?.let {
-        Tiff(it.data).strings()
-    }.orEmpty()
+    // Validate all EXIF blocks even when only the first one supplies the capture date.
+    private val captureFields: Map<Int, String> by lazy {
+        var first: Map<Int, String>? = null
+        for (block in blocks) if (isExif(block)) {
+            val strings = Tiff(block.data).strings()
+            if (first == null) first = strings
+        }
+        first.orEmpty()
+    }
 
     fun checkRecompressionSupport() {
         require(rewriteProblem == null) { rewriteProblem.orEmpty() }
     }
 
-    fun restoreTo(destination: File, width: Int, height: Int): ImageMetadata {
+    fun restoreTo(destination: File, width: Int, height: Int, encodedJpeg: InputStream? = null): ImageMetadata {
         checkRecompressionSupport()
+        require(encodedJpeg == null || format == "jpeg" && hdr == null)
         val iccModel = blocks.firstNotNullOfOrNull {
             when {
                 format == "webp" && it.kind == "ICCP" && it.data.size >= 20 -> it.data.copyOfRange(16, 20).toString(Charsets.US_ASCII)
@@ -86,7 +93,7 @@ internal class ImageMetadata private constructor(
         val scratch = File.createTempFile("metadata_", ".tmp", destination.parentFile)
         try {
             when (format) {
-                "jpeg" -> expected.writeJpeg(destination, scratch)
+                "jpeg" -> expected.writeJpeg(encodedJpeg ?: destination.inputStream(), scratch)
                 "png" -> expected.writePng(destination, scratch)
                 "webp" -> expected.writeWebp(destination, scratch, width, height)
                 else -> error("원본 형식을 유지할 수 없는 사진이에요.")
@@ -116,12 +123,15 @@ internal class ImageMetadata private constructor(
     private fun isXmp(block: Block) = block.kind == "XMP " ||
         (format == "jpeg" && block.kind == "225" && block.data.startsWith(XMP))
 
-    private fun writeJpeg(encoded: File, output: File) {
-        DataInputStream(encoded.inputStream().buffered()).use { input ->
+    private fun writeJpeg(encoded: InputStream, output: File) {
+        DataInputStream(encoded.buffered()).use { input ->
             DataOutputStream(output.outputStream().buffered()).use { out ->
                 check(input.readUnsignedShort() == 0xffd8)
                 out.writeShort(0xffd8)
-                blocks.forEach { out.writeByte(0xff); out.writeByte(it.kind.toInt()); out.writeShort(it.data.size + 2); out.write(it.data) }
+                blocks.forEach {
+                    check(it.data.size <= 65_533) { "사진 크기 정보를 갱신한 메타데이터가 JPEG 저장 한도를 넘었어요." }
+                    out.writeByte(0xff); out.writeByte(it.kind.toInt()); out.writeShort(it.data.size + 2); out.write(it.data)
+                }
                 while (true) {
                     val marker = jpegMarker(input)
                     if (marker == 0xda) {
@@ -146,6 +156,7 @@ internal class ImageMetadata private constructor(
     private fun writePng(encoded: File, output: File) {
         DataInputStream(encoded.inputStream().buffered()).use { input ->
             DataOutputStream(output.outputStream().buffered()).use { out ->
+                val buffer = ByteArray(64 * 1024)
                 out.write(ByteArray(8).also(input::readFully))
                 var inserted = false
                 while (true) {
@@ -156,7 +167,7 @@ internal class ImageMetadata private constructor(
                         blocks.forEach { writePngChunk(out, it) }; inserted = true
                     }
                     if (kind in setOf("IHDR", "PLTE", "IDAT", "IEND", "tRNS")) {
-                        out.writeInt(size); out.write(type); copyExactly(input, out, size.toLong()); out.writeInt(input.readInt())
+                        out.writeInt(size); out.write(type); copyExactly(input, out, size.toLong(), buffer); out.writeInt(input.readInt())
                     } else { skipExactly(input, size.toLong() + 4) }
                     if (kind == "IEND") break
                 }
@@ -164,11 +175,12 @@ internal class ImageMetadata private constructor(
         }
     }
 
+    private data class WebpPixels(val kind: String, val offset: Long, val size: Long, val alpha: Boolean)
+
     private fun writeWebp(encoded: File, output: File, width: Int, height: Int) {
-        val chunks = readWebpChunks(encoded, includePixels = true)
-        val pixels = chunks.filter { it.kind in setOf("VP8 ", "VP8L", "ALPH") }
-        val alpha = chunks.any { it.kind == "ALPH" || (it.kind == "VP8X" && it.data[0].toInt() and 16 != 0) ||
-            (it.kind == "VP8L" && it.data.size >= 5 && it.data[4].toInt() and 16 != 0) }
+        val pixels = mutableListOf<WebpPixels>()
+        val chunks = readWebpChunks(ImageInput(encoded), pixels)
+        val alpha = pixels.any { it.alpha } || chunks.any { it.kind == "VP8X" && it.data[0].toInt() and 16 != 0 }
         var flags = if (alpha) 16 else 0
         if (blocks.any { it.kind == "ICCP" }) flags = flags or 32
         if (blocks.any { it.kind == "EXIF" }) flags = flags or 8
@@ -177,15 +189,28 @@ internal class ImageMetadata private constructor(
             it[0] = flags.toByte()
             for (i in 0..2) { it[4 + i] = ((width - 1) ushr (8 * i)).toByte(); it[7 + i] = ((height - 1) ushr (8 * i)).toByte() }
         }
-        val ordered = listOf(Block("VP8X", header)) + blocks.filter { it.kind == "ICCP" } + pixels + blocks.filter { it.kind != "ICCP" }
-        val size = 4L + ordered.sumOf { 8L + it.data.size + it.data.size % 2 }
+        val size = 4L + 8 + header.size + blocks.sumOf { 8L + it.data.size + it.data.size % 2 } +
+            pixels.sumOf { 8L + it.size + it.size % 2 }
         check(size <= 0xffffffffL)
         DataOutputStream(output.outputStream().buffered()).use { out ->
             out.writeBytes("RIFF"); out.writeInt(Integer.reverseBytes(size.toInt())); out.writeBytes("WEBP")
-            ordered.forEach {
-                out.writeBytes(it.kind); out.writeInt(Integer.reverseBytes(it.data.size)); out.write(it.data)
-                if (it.data.size % 2 != 0) out.writeByte(0)
+            fun writeBlock(block: Block) {
+                out.writeBytes(block.kind); out.writeInt(Integer.reverseBytes(block.data.size)); out.write(block.data)
+                if (block.data.size % 2 != 0) out.writeByte(0)
             }
+            writeBlock(Block("VP8X", header))
+            blocks.filter { it.kind == "ICCP" }.forEach(::writeBlock)
+            encoded.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                for (part in pixels) {
+                    out.writeBytes(part.kind)
+                    out.writeInt(Integer.reverseBytes(part.size.toInt()))
+                    input.channel.position(part.offset)
+                    copyExactly(input, out, part.size, buffer)
+                    if (part.size % 2 != 0L) out.writeByte(0)
+                }
+            }
+            blocks.filter { it.kind != "ICCP" }.forEach(::writeBlock)
         }
     }
 
@@ -195,8 +220,10 @@ internal class ImageMetadata private constructor(
         private val XMP = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.US_ASCII)
         private val DATE_FORMAT = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT)
 
-        fun read(file: File): ImageMetadata {
-            val header = file.inputStream().use { ByteArray(12).also { b -> check(it.read(b) == b.size) { "사진 파일이 너무 짧아요." } } }
+        fun read(file: File): ImageMetadata = read(ImageInput(file))
+
+        fun read(file: ImageInput): ImageMetadata {
+            val header = DataInputStream(file.inputStream()).use { input -> ByteArray(12).also(input::readFully) }
             return when {
                 header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() -> readJpeg(file)
                 header.copyOfRange(0, 8).contentEquals(byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)) -> readPng(file)
@@ -209,9 +236,9 @@ internal class ImageMetadata private constructor(
             }
         }
 
-        private fun ImageMetadata.validateExif() { blocks.filter(::isExif).forEach { Tiff(it.data).strings() } }
+        private fun ImageMetadata.validateExif() = captureFields
 
-        private fun readJpeg(file: File): ImageMetadata {
+        private fun readJpeg(file: ImageInput): ImageMetadata {
             val blocks = mutableListOf<Block>()
             var problem: String? = null
             var total = 0L
@@ -219,7 +246,7 @@ internal class ImageMetadata private constructor(
             var mpfMarkerOffset = -1L
             var hdr: HdrJpeg? = null
             var sef: SamsungSef? = null
-            val counted = CountingInputStream(BufferedInputStream(file.inputStream()))
+            val counted = JpegInput(file.inputStream())
             DataInputStream(counted).use { input ->
                 check(input.readUnsignedShort() == 0xffd8)
                 var marker = jpegMarker(input)
@@ -239,7 +266,7 @@ internal class ImageMetadata private constructor(
                             if (data.size >= 6 && data[5].toInt() !in setOf(1, 3)) problem = "이 사진의 색상 형식은 원본 메타데이터를 유지하며 압축할 수 없어요."
                         } else skipExactly(input, size.toLong())
                     }
-                    marker = if (marker == 0xda) entropyMarker(input) else jpegMarker(input)
+                    marker = if (marker == 0xda) counted.entropyMarker() else jpegMarker(input)
                 }
                 primaryLength = counted.count
                 val remaining = file.length() - primaryLength
@@ -248,7 +275,7 @@ internal class ImageMetadata private constructor(
                         val tail = ByteArray(remaining.toInt()).also(input::readFully)
                         try {
                             sef = SamsungSef.read(tail)
-                            val auxiliary = tail.copyOfRange(0, tail.size - (sef?.bytes?.size ?: 0))
+                            val auxiliary = sef?.let { tail.copyOfRange(0, tail.size - it.bytes.size) } ?: tail
                             if (mpfMarkerOffset >= 0) hdr = HdrJpeg.read(blocks, primaryLength, auxiliary, mpfMarkerOffset, sef)
                             else require(auxiliary.isEmpty() && sef != null) { "JPEG 뒤의 부가 데이터 형식을 지원하지 않아요. 원본 그대로 복사는 가능해요." }
                         } catch (failure: Exception) { problem = "HDR·삼성 부가 정보를 확인하지 못했어요: ${failure.message?.take(180) ?: "구조를 해석하지 못했어요."}" }
@@ -258,7 +285,7 @@ internal class ImageMetadata private constructor(
             return ImageMetadata("jpeg", blocks, problem, hdr, primaryLength, sef).also { it.validateExif() }
         }
 
-        private fun readPng(file: File): ImageMetadata {
+        private fun readPng(file: ImageInput): ImageMetadata {
             val blocks = mutableListOf<Block>()
             var total = 0L
             var problem: String? = null
@@ -287,7 +314,7 @@ internal class ImageMetadata private constructor(
             return ImageMetadata("png", blocks, problem).also { it.validateExif() }
         }
 
-        private fun readWebpChunks(file: File, includePixels: Boolean = false): List<Block> = DataInputStream(file.inputStream().buffered()).use { input ->
+        private fun readWebpChunks(file: ImageInput, pixels: MutableList<WebpPixels>? = null): List<Block> = DataInputStream(file.inputStream().buffered()).use { input ->
             check(input.readInt() == 0x52494646)
             val length = Integer.toUnsignedLong(Integer.reverseBytes(input.readInt())) + 8
             check(length == file.length()) { "WebP 크기나 파일 뒤의 부가 데이터를 확인할 수 없어요." }
@@ -301,10 +328,13 @@ internal class ImageMetadata private constructor(
                 check(size <= Int.MAX_VALUE && consumed + 8 + size + size % 2 <= length)
                 if (kind !in setOf("VP8 ", "VP8L", "ALPH", "ANMF")) {
                     metadataBytes += size; check(metadataBytes <= MAX_METADATA) { "메타데이터가 너무 커요." }
-                }
-                if (includePixels || kind !in setOf("VP8 ", "VP8L", "ALPH", "ANMF")) {
-                    check(size <= 128L * 1024 * 1024) { "WebP 데이터가 너무 커요." }
                     blocks += Block(kind, ByteArray(size.toInt()).also(input::readFully))
+                } else if (pixels != null && kind != "ANMF") {
+                    val lossless = kind == "VP8L" && size >= 5
+                    if (lossless) input.readInt()
+                    val alpha = kind == "ALPH" || lossless && input.readUnsignedByte() and 16 != 0
+                    pixels += WebpPixels(kind, consumed + 8, size, alpha)
+                    skipExactly(input, if (lossless) size - 5 else size)
                 } else {
                     if (kind == "ANMF") blocks += Block(kind, byteArrayOf())
                     skipExactly(input, size)
@@ -370,15 +400,6 @@ internal class ImageMetadata private constructor(
             do { value = input.readUnsignedByte() } while (value == 0xff)
             return value
         }
-        private fun entropyMarker(input: DataInputStream): Int {
-            while (true) {
-                if (input.readUnsignedByte() == 0xff) {
-                    var value: Int
-                    do { value = input.readUnsignedByte() } while (value == 0xff)
-                    if (value != 0 && value !in 0xd0..0xd7) return value
-                }
-            }
-        }
         private fun skipExactly(input: InputStream, bytes: Long) {
             var remaining = bytes
             while (remaining > 0) {
@@ -386,8 +407,7 @@ internal class ImageMetadata private constructor(
                 if (skipped > 0) remaining -= skipped else { check(input.read() != -1) { "사진 메타데이터가 잘렸어요." }; remaining-- }
             }
         }
-        private fun copyExactly(input: InputStream, out: java.io.OutputStream, bytes: Long) {
-            val buffer = ByteArray(64 * 1024)
+        private fun copyExactly(input: InputStream, out: java.io.OutputStream, bytes: Long, buffer: ByteArray) {
             var remaining = bytes
             while (remaining > 0) {
                 val read = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
@@ -402,18 +422,75 @@ internal class ImageMetadata private constructor(
     }
 }
 
-private class CountingInputStream(input: InputStream) : java.io.FilterInputStream(input) {
+/** The MPF offsets refer to consumed bytes, excluding any read-ahead after an entropy marker. */
+internal class JpegInput(private val source: InputStream) : InputStream() {
+    private val buffer = ByteArray(64 * 1024)
+    private var cursor = 0
+    private var limit = 0
     var count = 0L
         private set
-    override fun read(): Int = `in`.read().also { if (it >= 0) count++ }
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = `in`.read(buffer, offset, length).also { if (it > 0) count += it }
-    override fun skip(length: Long): Long = `in`.skip(length).also { count += it }
+
+    private fun availableBlock(): Boolean {
+        if (cursor < limit) return true
+        cursor = 0
+        limit = source.read(buffer)
+        return limit > 0
+    }
+
+    override fun read(): Int {
+        if (!availableBlock()) return -1
+        count++
+        return buffer[cursor++].toInt() and 255
+    }
+
+    override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (!availableBlock()) return -1
+        val size = minOf(length, limit - cursor)
+        buffer.copyInto(bytes, offset, cursor, cursor + size)
+        cursor += size
+        count += size
+        return size
+    }
+
+    override fun skip(length: Long): Long {
+        if (length <= 0L || !availableBlock()) return 0
+        val size = minOf(length, (limit - cursor).toLong())
+        cursor += size.toInt()
+        count += size
+        return size
+    }
+
+    fun entropyMarker(): Int {
+        var prefix = false
+        while (availableBlock()) {
+            var i = cursor
+            while (i < limit) {
+                val value = buffer[i++].toInt() and 255
+                if (value == 255) {
+                    prefix = true
+                } else if (prefix) {
+                    if (value != 0 && value !in 0xd0..0xd7) {
+                        count += i - cursor
+                        cursor = i
+                        return value
+                    }
+                    prefix = false
+                }
+            }
+            count += i - cursor
+            cursor = i
+        }
+        throw EOFException("JPEG 이미지 데이터가 잘렸어요.")
+    }
+
+    override fun close() = source.close()
 }
 
 /** Patches fixed-size structural values in place, retaining byte order, offsets and opaque data. */
 internal class Tiff(private val source: ByteArray) {
     private val base = if (source.size >= 6 && source.copyOfRange(0, 6).contentEquals("Exif\u0000\u0000".toByteArray())) 6 else 0
-    private val buffer = ByteBuffer.wrap(source.copyOf()).apply {
+    private val buffer = ByteBuffer.wrap(source).apply {
         check(capacity() >= base + 8) { "EXIF 헤더가 잘렸어요." }
         order(when (getShort(base).toInt() and 0xffff) { 0x4949 -> ByteOrder.LITTLE_ENDIAN; 0x4d4d -> ByteOrder.BIG_ENDIAN; else -> error("EXIF 바이트 순서가 올바르지 않아요.") })
         check(getShort(base + 2).toInt() == 42) { "지원하지 않는 EXIF 구조예요." }
@@ -454,6 +531,7 @@ internal class Tiff(private val source: ByteArray) {
     }
 
     fun dimensions(width: Int, height: Int): ByteArray {
+        val patched = ByteBuffer.wrap(source.copyOf()).order(buffer.order())
         entries().forEach {
             val value = when {
                 it.primary && it.tag == 256 || it.tag == 40962 -> width
@@ -462,10 +540,10 @@ internal class Tiff(private val source: ByteArray) {
             }
             if (value != null) {
                 check(it.count == 1L && it.type in setOf(3, 4)) { "EXIF 이미지 크기를 안전하게 갱신할 수 없어요." }
-                if (it.type == 3) { check(value <= 65535); buffer.putShort(it.value, value.toShort()) } else buffer.putInt(it.value, value)
+                if (it.type == 3) { check(value <= 65535); patched.putShort(it.value, value.toShort()) } else patched.putInt(it.value, value)
             }
         }
-        return buffer.array()
+        return patched.array()
     }
 
     private fun uint(pos: Int) = Integer.toUnsignedLong(buffer.getInt(pos))

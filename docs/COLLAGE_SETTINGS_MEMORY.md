@@ -32,7 +32,7 @@
 
 - `data/CollageSettingsStore.kt`: 앱 전용 `SharedPreferences`(`collage_settings`). 키는 `ratio`, `gap`, `corner`, `background_color`, `background_kind`·`background_secondary_color`·`background_angle`·`background_pattern`, `outer_margin`, `border_width`, `border_color`, 장수별 `layout_<count>`·`cells_<count>`(JSON 배열).
 - 사진 URI·비트맵·썸네일은 저장하지 않는다. 인터넷 권한도 쓰지 않는다. 앱 데이터를 지우면 함께 사라진다.
-- 저장 시점: `ui/collage/CollageEditorScreen.kt`의 `RememberCollageSettings`가 문서에서 기억 대상 값만 뽑아 비교하고, 값이 실제로 달라졌을 때 바로 쓴다. 사진을 확대·이동하는 동안에는 값이 그대로이므로 파일을 쓰지 않는다. 콜라주를 저장하거나 화면에서 나가도 마지막 값이 그대로 남는다.
+- 2026-12-28 KST부터 `ui/collage/CollageEditorScreen.kt`의 `RememberCollageSettings`가 기억할 값만 비교한다. 경계나 슬라이더를 계속 움직이는 동안 반복 쓰기를 줄이기 위해 마지막 변경이 끝나고 300ms 뒤에 반영한다. 그 전에 편집 화면을 닫으면 마지막 값을 바로 반영한다. 사진을 확대하거나 이동할 때는 설정 파일을 쓰지 않는다.
 - 앱 시작·기기 회전·프로세스 종료 후 복원은 기존 초안 저장(`rememberSaveable`)이 담당하고, 기억값은 그다음 새 콜라주를 시작할 때만 쓰인다.
 
 ## 변경 파일

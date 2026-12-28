@@ -65,10 +65,6 @@ import com.sb.phototool.ui.editor.formatBytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,13 +84,15 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val repository = remember(context) { GalleryRepository(context.applicationContext) }
+    var revision by remember { mutableIntStateOf(0) }
+    // A thumbnail read already in progress can finish after permissions or photo contents change.
+    // Keep its cache isolated from the new set of visible photos.
+    val repository = remember(context, revision) { GalleryRepository(context.applicationContext) }
     val selection: GallerySelection = viewModel(key = if (embedded) "template-photo-gallery-selection" else "photo-gallery-selection")
     val session = rememberSaveable { UUID.randomUUID().toString() }
     LaunchedEffect(session, maxSelection) { selection.beginSession(session, maxSelection) }
     val selectedPhotos = selection.photos.toList()
     var access by remember { mutableStateOf(photoAccess(context)) }
-    var revision by remember { mutableIntStateOf(0) }
     var permissionAttempted by rememberSaveable { mutableStateOf(false) }
     var albumId by rememberSaveable { mutableStateOf<String?>(null) }
     var albumName by rememberSaveable { mutableStateOf("모든 사진") }
@@ -104,35 +102,52 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
     var albumSheet by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
-        access = photoAccess(context)
-        repository.clearThumbnails()
+    fun refreshGallery(force: Boolean) {
+        val latestAccess = photoAccess(context)
+        if (access == latestAccess && !force) return
+        access = latestAccess
         revision++
     }
-    DisposableEffect(lifecycle, repository) {
+    val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
+        refreshGallery(force = access == PhotoAccess.LIMITED)
+    }
+    DisposableEffect(lifecycle, repository, access) {
+        var changed = false
+        var pausedRevision: Int? = null
+        val unregister = if (access == PhotoAccess.NONE) null else repository.observeChanges { changed = true }
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) pausedRevision = revision
             if (event == Lifecycle.Event.ON_RESUME) {
-                access = photoAccess(context)
-                repository.clearThumbnails()
-                revision++
+                // The first ON_RESUME is delivered immediately on registration.
+                val mustRefresh = changed || access == PhotoAccess.LIMITED || unregister == null
+                refreshGallery(force = pausedRevision == revision && mustRefresh)
+                changed = false
+                pausedRevision = null
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); repository.clearThumbnails() }
+        onDispose { lifecycle.removeObserver(observer); unregister?.invoke(); repository.clearThumbnails() }
     }
-    LaunchedEffect(access) {
+    LaunchedEffect(access, revision) {
         if (access == PhotoAccess.NONE) {
             selection.photos.clear()
+            albumSheet = false
+            sortMenu = false
+            albumId = null
+            albumName = "모든 사진"
             if (!permissionAttempted) {
                 permissionAttempted = true
                 permissions.launch(photoPermissions())
             }
+        } else if (access == PhotoAccess.LIMITED && selection.photos.isNotEmpty()) {
+            val revoked = repository.unavailable(selection.photos.toList())
+            selection.photos.removeAll { it.uri in revoked }
         }
     }
-    val albumResult by produceState<Result<List<GalleryAlbum>>?>(null, access, revision) {
-        value = null
-        if (access != PhotoAccess.NONE) {
-            value = try { Result.success(repository.albums()) }
+    var albumResult by remember(access, revision) { mutableStateOf<Result<List<GalleryAlbum>>?>(null) }
+    LaunchedEffect(access, revision, albumSheet) {
+        if (albumSheet && access != PhotoAccess.NONE && albumResult == null) {
+            albumResult = try { Result.success(repository.albums()) }
             catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 DiagnosticLog.recordException(context, "gallery/albums", error)
@@ -144,10 +159,13 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
     fun select(photo: GalleryPhoto, selected: Boolean? = null) {
         if (busy) return
         if (onSinglePhoto != null) {
+            val startedAt = revision
             busy = true
             scope.launch {
                 try {
-                    if (repository.unavailable(listOf(photo)).isEmpty()) {
+                    val readable = repository.unavailable(listOf(photo)).isEmpty()
+                    if (revision != startedAt) return@launch
+                    if (readable) {
                         message = null
                         onSinglePhoto(Uri.parse(photo.uri))
                     } else message = "사진을 읽지 못했어요. 다른 사진을 선택해 주세요."
@@ -160,11 +178,13 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
     }
     fun confirm() {
         if (busy || selection.photos.isEmpty()) return
+        val startedAt = revision
         busy = true
         scope.launch {
             try {
                 val selected = selection.photos.toList()
                 val unavailable = repository.unavailable(selected)
+                if (revision != startedAt) return@launch
                 if (unavailable.isNotEmpty()) {
                     selection.photos.removeAll { it.uri in unavailable }
                     message = "읽을 수 없는 사진 ${unavailable.size}장을 제외했어요. 선택을 확인해 주세요."
@@ -184,10 +204,12 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
             message = "최대 ${maxSelection}장이 선택되어 있어요. 다른 사진을 고르려면 선택을 해제해 주세요."
             return
         }
+        val startedAt = revision
         busy = true
         scope.launch {
             try {
                 val page = repository.page(albumId, favorites, null, sort, pageSize = maxSelection)
+                if (revision != startedAt) return@launch
                 val added = selection.selectAll(page.photos)
                 message = when {
                     page.photos.isEmpty() -> "현재 앨범·필터에 선택할 사진이 없어요."
@@ -299,8 +321,8 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
                             LazyRow(Modifier.fillMaxWidth().height(68.dp).padding(bottom = 8.dp).testTag("gallery_selection_strip"), contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(selectedPhotos, key = { it.uri }) { photo ->
                                     Box(Modifier.size(60.dp).clickable(enabled = !busy) { select(photo, false) }.semantics { contentDescription = "${photo.name} 선택 해제" }) {
-                                        GalleryThumbnail(repository, photo)
-                                        SelectionBadge(selectedPhotos.indexOf(photo) + 1, Modifier.align(Alignment.TopEnd))
+                                        key(revision) { GalleryThumbnail(repository, photo) }
+                                        SelectionBadge(selection.orderOf(photo.uri), Modifier.align(Alignment.TopEnd))
                                     }
                                 }
                             }
@@ -357,48 +379,30 @@ private fun AlbumRow(name: String, count: Int?, selected: Boolean, onClick: () -
     }
 }
 
-private sealed interface GalleryEntry {
-    data class Day(val label: String) : GalleryEntry
-    data class Photo(val photo: GalleryPhoto) : GalleryEntry
-}
-
 @Composable
 private fun GalleryGrid(repository: GalleryRepository, albumId: String?, favorites: Boolean, expectedPhotoCount: Int?, selection: GallerySelection, allowDrag: Boolean, enabled: Boolean, select: (GalleryPhoto, Boolean?) -> Unit, modifier: Modifier, columns: Int = 3, showDates: Boolean = true, showSelection: Boolean = true, sort: GallerySort = GallerySort.RECENT) {
     val context = LocalContext.current
-    val photos = remember { mutableStateListOf<GalleryPhoto>() }
+    val timeline = remember(showDates) { GalleryTimeline(showDates) }
+    val entries = timeline.entries
     var request by remember { mutableIntStateOf(0) }
     var hasMore by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
-    var lastRequestedPhotoCount by remember { mutableIntStateOf(-1) }
     val currentExpectedPhotoCount by rememberUpdatedState(expectedPhotoCount)
     LaunchedEffect(request) {
         loading = true; error = false
         try {
-            val page = repository.page(albumId, favorites, photos.lastOrNull(), sort)
-            val knownUris = photos.mapTo(mutableSetOf()) { it.uri }
-            photos.addAll(page.photos.filter { knownUris.add(it.uri) })
-            hasMore = page.hasMore || (currentExpectedPhotoCount?.let { photos.size < it } == true)
-            DiagnosticLog.record(context, "gallery/page", "received=${page.photos.size}; loaded=${photos.size}; expected=${currentExpectedPhotoCount ?: -1}; hasMore=$hasMore")
+            val page = repository.page(albumId, favorites, timeline.lastPhoto, sort)
+            val advanced = timeline.append(page.photos)
+            // Some providers cap the result below our requested page size. Probe once at the
+            // tail when album counts have not been requested, instead of scanning every album.
+            val count = currentExpectedPhotoCount
+            hasMore = advanced && (page.hasMore || count == null || timeline.size < count)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             DiagnosticLog.recordException(context, "gallery/page", failure)
             error = true
         } finally { loading = false }
-    }
-    LaunchedEffect(expectedPhotoCount, loading) {
-        if (!loading && !favorites && expectedPhotoCount != null && photos.size < expectedPhotoCount) hasMore = true
-    }
-    val entries = remember(photos.toList(), showDates) {
-        val format = DateTimeFormatter.ofPattern("yyyy년 M월 d일 (E)", Locale.KOREAN).withZone(ZoneId.systemDefault())
-        buildList<GalleryEntry> {
-            var previous = ""
-            for (photo in photos) {
-                val day = format.format(Instant.ofEpochSecond(photo.addedSeconds))
-                if (day != previous && showDates) { add(GalleryEntry.Day(day)); previous = day }
-                add(GalleryEntry.Photo(photo))
-            }
-        }
     }
     val grid = rememberLazyGridState()
     val currentEntries by rememberUpdatedState(entries)
@@ -406,12 +410,9 @@ private fun GalleryGrid(repository: GalleryRepository, albumId: String?, favorit
         snapshotFlow {
             val lastVisible = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             val nearEnd = lastVisible >= (currentEntries.lastIndex - 24).coerceAtLeast(0)
-            nearEnd && !loading && !error && hasMore
-        }.collect { shouldLoad ->
-            if (shouldLoad && photos.size != lastRequestedPhotoCount) {
-                lastRequestedPhotoCount = photos.size
-                request++
-            }
+            if (nearEnd && !loading && !error && hasMore) currentEntries.size else null
+        }.collect { count ->
+            if (count != null) request++
         }
     }
     val currentSelect by rememberUpdatedState(select)
@@ -462,11 +463,11 @@ private fun GalleryGrid(repository: GalleryRepository, albumId: String?, favorit
                 )
             },
         ) {
-            itemsIndexed(entries, key = { _, entry -> when (entry) { is GalleryEntry.Day -> "day-${entry.label}"; is GalleryEntry.Photo -> entry.photo.uri } }, span = { _, entry -> GridItemSpan(if (entry is GalleryEntry.Day) 3 else 1) }) { _, entry ->
+            itemsIndexed(entries, key = { _, entry -> when (entry) { is GalleryEntry.Day -> "day-${entry.firstUri}"; is GalleryEntry.Photo -> entry.photo.uri } }, span = { _, entry -> GridItemSpan(if (entry is GalleryEntry.Day) columns else 1) }) { _, entry ->
                 when (entry) {
                     is GalleryEntry.Day -> Text(entry.label, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     is GalleryEntry.Photo -> {
-                        val order = selection.photos.indexOfFirst { it.uri == entry.photo.uri } + 1
+                        val order = selection.orderOf(entry.photo.uri)
                         Box(Modifier.aspectRatio(1f).testTag("gallery_photo_${entry.photo.id}").semantics {
                             selected = order > 0
                             contentDescription = "${entry.photo.name}, ${if (order > 0) "${order}번째 선택" else "선택 안 됨"}"
@@ -481,11 +482,11 @@ private fun GalleryGrid(repository: GalleryRepository, albumId: String?, favorit
                     }
                 }
             }
-            if (loading) item(span = { GridItemSpan(3) }) { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
-            if (error) item(span = { GridItemSpan(3) }) { TextButton(onClick = { request++ }, modifier = Modifier.fillMaxWidth()) { Text("사진을 읽지 못했어요 · 다시 시도") } }
-            if (hasMore && !loading && !error) item(span = { GridItemSpan(3) }) { TextButton(onClick = { request++ }, modifier = Modifier.fillMaxWidth()) { Text("사진 더 불러오기") } }
+            if (loading) item(span = { GridItemSpan(columns) }) { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
+            if (error) item(span = { GridItemSpan(columns) }) { TextButton(onClick = { request++ }, modifier = Modifier.fillMaxWidth()) { Text("사진을 읽지 못했어요 · 다시 시도") } }
+            if (hasMore && !loading && !error) item(span = { GridItemSpan(columns) }) { TextButton(onClick = { request++ }, modifier = Modifier.fillMaxWidth()) { Text("사진 더 불러오기") } }
         }
-        if (photos.isEmpty() && !loading && !error) Text(if (favorites) "즐겨찾기 사진이 없어요" else "이 앨범에 표시할 사진이 없어요", Modifier.align(Alignment.Center))
+        if (entries.isEmpty() && !loading && !error) Text(if (favorites) "즐겨찾기 사진이 없어요" else "이 앨범에 표시할 사진이 없어요", Modifier.align(Alignment.Center))
     }
 }
 

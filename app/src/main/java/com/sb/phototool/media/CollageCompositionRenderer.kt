@@ -15,6 +15,7 @@ object CollageFonts {
 }
 
 fun drawCollageBackground(canvas: Canvas, job: CollageJob, width: Float, height: Float, image: Bitmap? = null) {
+    if (width <= 0f || height <= 0f) return
     canvas.drawColor(job.backgroundColor)
     val bg = job.background
     val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -51,6 +52,24 @@ fun drawCollageBackground(canvas: Canvas, job: CollageJob, width: Float, height:
                 }
                 BackgroundPattern.CHECK -> { var row = 0; var y = 0f; while (y < height) { var column = 0; var x = 0f; while (x < width) { if ((row + column) % 2 == 0) canvas.drawRect(x, y, x + unit, y + unit, p); column++; x += unit }; row++; y += unit } }
                 BackgroundPattern.STRIPES -> { var x = -height; p.strokeWidth = unit * .32f; while (x < width) { canvas.drawLine(x, 0f, x + height, height, p); x += unit * 1.5f } }
+            }
+        }
+    }
+    if (job.mode == CollageMode.LAYOUT && job.layoutId == FILM_LAYOUT) {
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        for ((index, frame) in collageTileBounds(job, width, height).withIndex()) {
+            if (job.tiles[index].uri.isBlank()) continue
+            val rail = min(frame.width / .78f, frame.height / .901f) * .11f
+            ink.color = 0xFF202123.toInt()
+            canvas.drawRect(frame.left - rail, frame.top - rail * .45f, frame.right + rail, frame.bottom + rail * .45f, ink)
+            ink.color = 0xFFECE7D9.toInt()
+            val steps = (frame.height / rail).roundToInt().coerceIn(5, 60)
+            val half = frame.height / steps * .25f
+            for (i in 0 until steps) {
+                val y = frame.top + frame.height * (i + .5f) / steps
+                val radius = rail * .1f
+                canvas.drawRoundRect(frame.left - rail * .75f, y - half, frame.left - rail * .25f, y + half, radius, radius, ink)
+                canvas.drawRoundRect(frame.right + rail * .25f, y - half, frame.right + rail * .75f, y + half, radius, radius, ink)
             }
         }
     }
@@ -138,6 +157,7 @@ fun drawPhotoDateText(canvas: Canvas, job: CollageJob, index: Int, bounds: Photo
         canvas.rotate(tile.frameRotation, (bounds.left + bounds.right) / 2f, (bounds.top + bounds.bottom) / 2f)
     }
     canvas.clipRect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    if (bounds.slanted) canvas.clipPath(bounds.slantedPath())
     canvas.rotate(text.rotation, frame.centerX(), frame.centerY())
     if (text.outline > 0f) {
         paint.style = Paint.Style.STROKE
@@ -205,7 +225,9 @@ fun drawCollageComposition(canvas: Canvas, job: CollageJob, width: Float, height
                     }
                     finally { release(bitmap) }
                 } else if (emptySlots) {
-                    val saved = canvas.save(); canvas.rotate(tile.frameRotation, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                    val saved = canvas.save()
+                    if (r.slanted) canvas.clipPath(r.slantedPath())
+                    if (job.mode != CollageMode.LAYOUT) canvas.rotate(tile.frameRotation, (r.left + r.right) / 2, (r.top + r.bottom) / 2)
                     val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE1E2E3.toInt() }
                     canvas.drawPath(collageShapePath(tile.shape, RectF(r.left, r.top, r.right, r.bottom)), p)
                     p.color = if (tile.uri.isBlank()) 0xFF9C9FA4.toInt() else 0xFFC26868.toInt()

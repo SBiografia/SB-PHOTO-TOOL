@@ -72,7 +72,8 @@ internal class HdrJpeg private constructor(val auxiliary: ByteArray) {
         }
 
         private fun jpegBlocks(bytes: ByteArray): List<ImageMetadata.Block> {
-            val input = java.io.DataInputStream(bytes.inputStream())
+            val stream = JpegInput(bytes.inputStream())
+            val input = java.io.DataInputStream(stream)
             require(input.readUnsignedShort() == 0xffd8)
             val result = mutableListOf<ImageMetadata.Block>()
             var marker: Int? = null
@@ -86,15 +87,7 @@ internal class HdrJpeg private constructor(val auxiliary: ByteArray) {
                 require(size >= 0)
                 val payload = ByteArray(size).also(input::readFully)
                 if (marker in 224..239 || marker == 254) result += ImageMetadata.Block(marker.toString(), payload)
-                if (marker == 218) {
-                    while (true) {
-                        if (input.readUnsignedByte() == 255) {
-                            var next: Int
-                            do { next = input.readUnsignedByte() } while (next == 255)
-                            if (next != 0 && next !in 208..215) { marker = next; break }
-                        }
-                    }
-                } else marker = null
+                marker = if (marker == 218) stream.entropyMarker() else null
             }
         }
 

@@ -45,6 +45,7 @@ internal fun CollageTemplateBrowser(onBack: () -> Unit, onChoose: (CollageTempla
     var category by rememberSaveable { mutableStateOf<TemplateCategory?>(null) }
     var count by rememberSaveable { mutableStateOf<Int?>(null) }
     var ratio by rememberSaveable { mutableStateOf<CanvasRatio?>(null) }
+    val photos = remember { templateDemoPhotos() }
     val matches = collageTemplates.filter { (category == null || it.category == category) && (count == null || it.photoCount == count) && (ratio == null || it.document.ratio == ratio) }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().testTag("template-browser")) {
         Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -75,7 +76,7 @@ internal fun CollageTemplateBrowser(onBack: () -> Unit, onChoose: (CollageTempla
                 Column(Modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface)
                     .clickable { onChoose(t) }.testTag("template-" + t.id)
                     .semantics { contentDescription = t.name + ", 사진 " + t.photoCount + "칸, " + t.document.ratio.label }) {
-                    TemplateThumbnail(t, Modifier.fillMaxWidth().aspectRatio(t.document.ratio.ratio ?: 1f))
+                    TemplateThumbnail(t, photos, Modifier.fillMaxWidth().aspectRatio(t.document.ratio.ratio ?: 1f))
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(t.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(t.photoCount.toString() + "칸 · " + t.document.ratio.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -87,9 +88,8 @@ internal fun CollageTemplateBrowser(onBack: () -> Unit, onChoose: (CollageTempla
 }
 
 @Composable
-internal fun TemplateThumbnail(template: CollageTemplate, modifier: Modifier = Modifier) {
+private fun TemplateThumbnail(template: CollageTemplate, photos: List<Bitmap>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val photos = remember { templateDemoPhotos() }
     val demo = remember(template) { template.document.copy(tiles = template.document.tiles.mapIndexed { i, tile -> tile.copy(uri = "demo-" + i % photos.size) }) }
     Canvas(modifier) {
         drawIntoCanvas { c -> drawCollageComposition(c.nativeCanvas, demo, size.width, size.height,

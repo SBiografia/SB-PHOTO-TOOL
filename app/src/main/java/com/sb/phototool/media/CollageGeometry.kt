@@ -9,9 +9,17 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-data class PhotoRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+data class PhotoRect(val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val topLeftCut: Float = 0f, val bottomRightCut: Float = 0f) {
     val width get() = right - left
     val height get() = bottom - top
+    val slanted get() = topLeftCut > 0f || bottomRightCut > 0f
+
+    fun containsPoint(x: Float, y: Float): Boolean {
+        if (height <= 0f || y !in top..bottom) return false
+        val t = (y - top) / height
+        return x >= left + topLeftCut * (1f - t) && x <= right - bottomRightCut * t
+    }
 }
 
 fun collageTileBounds(job: CollageJob, width: Float, height: Float): List<PhotoRect> {
@@ -22,11 +30,22 @@ fun collageTileBounds(job: CollageJob, width: Float, height: Float): List<PhotoR
     val innerWidth = width - margin * 2
     val innerHeight = height - margin * 2
     val gap = min(width, height) * job.gapPercent.coerceIn(0f, .08f)
-    return resolvedCollageCells(job.tiles.size, job.layoutId, job.customCells).map { cell ->
+    val cells = resolvedCollageCells(job.tiles.size, job.layoutId, job.customCells)
+    // Every cell must use the same offset at a shared line, including at maximum gutter width.
+    val tilt = if (job.layoutId == DIAGONAL_LAYOUT && cells.isNotEmpty())
+        cells.minOf { it.right - it.left } * innerWidth * .17f else 0f
+    return cells.map { cell ->
         // Very small cells keep a positive content area even at the largest gap.
-        val inset = min(gap / 2f, min((cell.right - cell.left) * innerWidth, (cell.bottom - cell.top) * innerHeight) * .4f)
-        PhotoRect(margin + cell.left * innerWidth + inset, margin + cell.top * innerHeight + inset,
-            margin + cell.right * innerWidth - inset, margin + cell.bottom * innerHeight - inset)
+        val inset = min(gap / 2f, min((cell.right - cell.left) * innerWidth, (cell.bottom - cell.top) * innerHeight) *
+            if (tilt > 0f) .25f else .4f)
+        val l = if (cell.left > 0f) tilt else 0f
+        val r = if (cell.right < 1f) tilt else 0f
+        val frame = PhotoRect(margin + cell.left * innerWidth + inset - l, margin + cell.top * innerHeight + inset,
+            margin + cell.right * innerWidth - inset + r, margin + cell.bottom * innerHeight - inset, l * 2, r * 2)
+        if (job.layoutId != FILM_LAYOUT) frame else {
+            val rail = min(frame.width, frame.height) * .11f
+            PhotoRect(frame.left + rail, frame.top + rail * .45f, frame.right - rail, frame.bottom - rail * .45f)
+        }
     }
 }
 

@@ -6,6 +6,15 @@ import com.sb.phototool.media.collageLayouts
 import org.json.JSONObject
 
 class JobCodecTest {
+    @Test fun watermarkKeepsOrderAndRejectsOversizedBatches() {
+        val photos = List(100) { "content://photos/$it" }
+        val job = PhotoEditJob("watermark", JobType.WATERMARK, photos, text = "사진", anchor = 6, opacity = .4f)
+        assertEquals(job, JobCodec.decode(JobCodec.encode(job)))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { job.copy(uris = photos + "content://photos/101") }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { job.copy(type = JobType.MOSAIC) }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { job.copy(uris = emptyList()) }
+    }
+
     @Test
     fun collageJob_roundTripsDirectManipulationAndStyling() {
         val original = CollageJob("new-editor", List(5) {

@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.sb.phototool.media.NormalizedCell
 
-enum class JobType { COMPRESS, COLLAGE, SPLIT, GIF }
+enum class JobType { COMPRESS, COLLAGE, SPLIT, GIF, MOSAIC, WATERMARK, CUTOUT }
 
 enum class ImageFormat(val extension: String, val mimeType: String) {
     JPEG("jpg", "image/jpeg"),
@@ -134,6 +134,10 @@ data class SplitJob(
     override val type = JobType.SPLIT
 }
 
+/** Both the editor and the encoder display a photo for a whole number of video frames. */
+internal fun mp4FramesPerPhoto(delayMs: Int, fps: Int): Int =
+    ((delayMs.coerceIn(20, 2000) * fps.coerceIn(1, 30) + 500) / 1000).coerceAtLeast(1)
+
 data class GifJob(
     override val id: String,
     val uris: List<String>,
@@ -219,6 +223,17 @@ object JobCodec {
                 job.crop?.let { put("crop", JSONArray(listOf(it.left, it.top, it.right, it.bottom))) }
             }
 
+            is PhotoEditJob -> root.apply {
+                putUris(job.uris)
+                put("mask", job.mask)
+                put("blocks", job.blocks)
+                put("text", job.text)
+                put("logo", job.logo)
+                put("anchor", job.anchor)
+                put("size", job.size.toDouble())
+                put("opacity", job.opacity.toDouble())
+                put("color", job.color)
+            }
             is GifJob -> root.apply {
                 putUris(job.uris)
                 put("outputFormat", job.outputFormat.name)
@@ -310,6 +325,12 @@ object JobCodec {
                 crop = root.optJSONArray("crop")?.let { NormalizedCell(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) },
             )
 
+            JobType.MOSAIC, JobType.CUTOUT, JobType.WATERMARK -> PhotoEditJob(
+                id, JobType.valueOf(root.getString("type")), root.uris(), root.getString("mask"),
+                root.getInt("blocks"), root.getString("text"), root.getString("logo"),
+                root.getInt("anchor"), root.getDouble("size").toFloat(),
+                root.getDouble("opacity").toFloat(), root.getInt("color"),
+            )
             JobType.GIF -> GifJob(
                 id = id,
                 uris = root.uris(),

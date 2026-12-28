@@ -72,9 +72,9 @@ enum class CollageLayoutFamily(val label: String) { BASIC("기본"), FEATURE("�
 data class CollageLayout(val id: String, val label: String, val cells: List<NormalizedCell>,
     val family: CollageLayoutFamily = CollageLayoutFamily.BASIC)
 
-private val layoutCatalog by lazy { (1..MAX_COLLAGE_PHOTOS).associateWith(::buildCollageLayouts) }
+private val layoutCatalog = List(MAX_COLLAGE_PHOTOS + 1) { count -> lazy { buildCollageLayouts(count) } }
 
-fun collageLayouts(count: Int): List<CollageLayout> = layoutCatalog[count].orEmpty()
+fun collageLayouts(count: Int): List<CollageLayout> = layoutCatalog.getOrNull(count)?.value.orEmpty()
 
 private fun buildCollageLayouts(count: Int): List<CollageLayout> {
     if (count !in 1..MAX_COLLAGE_PHOTOS) return emptyList()
@@ -194,6 +194,20 @@ private fun buildCollageLayouts(count: Int): List<CollageLayout> {
             divide(NormalizedCell(.75f, .25f, 1f, .75f), 1 + (count - 5) / 4, false)
         variants("surround", "중앙 프레임", surround, CollageLayoutFamily.FEATURE)
     }
+    val diagonalRows = (count + 3) / 4
+    val diagonal = (0 until diagonalRows).flatMap { row ->
+        val n = count / diagonalRows + if (row < count % diagonalRows) 1 else 0
+        fun x(i: Int) = if (i == 0 || i == n) i.toFloat() / n else (i + .09f) / n
+        List(n) { col -> NormalizedCell(x(col), row.toFloat() / diagonalRows, x(col + 1), (row + 1f) / diagonalRows) }
+    }
+    add(DIAGONAL_LAYOUT, "사선 분할", diagonal, CollageLayoutFamily.MOSAIC)
+    // A slightly taller opening frame leaves room for the film leader.
+    val strips = (count + 4) / 5
+    add(FILM_LAYOUT, "필름 스트립", (0 until strips).flatMap { col ->
+        val n = count / strips + if (col < count % strips) 1 else 0
+        fun y(i: Int) = if (i == 0) 0f else (i + .12f) / (n + .12f)
+        List(n) { i -> NormalizedCell(col.toFloat() / strips, y(i), (col + 1f) / strips, y(i + 1)) }
+    })
     return candidates
 }
 
