@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -107,6 +108,7 @@ import com.sb.phototool.ui.compress.CompressEditorScreen
 import com.sb.phototool.ui.compress.MAX_COMPRESSION_PHOTOS
 import com.sb.phototool.ui.compress.CompressionOriginalAction
 import com.sb.phototool.ui.split.SplitEditorScreen
+import com.sb.phototool.ui.stretch.StretchEditorScreen
 import com.sb.phototool.ui.gif.GifEditorScreen
 import com.sb.phototool.ui.gallery.PhotoGalleryPicker
 import com.sb.phototool.ui.editor.ToolSelectionState
@@ -121,8 +123,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, SETTINGS }
-private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS }
+private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, STRETCH, SETTINGS }
+private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS, STRETCH }
 internal sealed interface EditorPreviewState {
     data object Loading : EditorPreviewState
     data class Ready(val bitmap: Bitmap) : EditorPreviewState
@@ -224,6 +226,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
     val compressUris = selections.compressionPhotos
     var compressFolder by selections.compressionFolder
     var splitUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var stretchUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var gifPhotoUris by rememberSaveable { mutableStateOf<List<Uri>>(emptyList()) }
 
     fun returnToHome() {
@@ -236,6 +239,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
         compressUris.clear()
         compressFolder = null
         splitUri = null
+        stretchUri = null
         gifPhotoUris = emptyList()
         screen = Screen.HOME
     }
@@ -380,6 +384,13 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                     onSubmit = { submit(it); returnToHome() },
                 ) }
 
+                Screen.STRETCH -> StretchEditorScreen(
+                    uri = stretchUri,
+                    onBack = ::returnToHome,
+                    onPick = { galleryTarget = PickerTarget.STRETCH },
+                    onSubmit = { submit(it); returnToHome() },
+                )
+
                 Screen.GIF -> editorStateHolder.SaveableStateProvider("gif") { GifEditorScreen(
                     photoUris = gifPhotoUris,
                     onBack = ::returnToHome,
@@ -396,7 +407,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                 PhotoGalleryPicker(
                     maxSelection = when (target) {
                         PickerTarget.COLLAGE -> MAX_COLLAGE_PHOTOS
-                        PickerTarget.SPLIT -> 1
+                        PickerTarget.SPLIT, PickerTarget.STRETCH -> 1
                         PickerTarget.GIF_PHOTOS -> 100
                         PickerTarget.COMPRESS -> MAX_COMPRESSION_PHOTOS
                     },
@@ -407,6 +418,7 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                             PickerTarget.COLLAGE -> { collageUris = uris; collageSelectionRevision++ }
                             PickerTarget.COMPRESS -> { compressFolder = null; compressUris.clear(); compressUris.addAll(uris) }
                             PickerTarget.SPLIT -> splitUri = uris.single()
+                            PickerTarget.STRETCH -> stretchUri = uris.single()
                             PickerTarget.GIF_PHOTOS -> gifPhotoUris = uris
                         }
                         galleryTarget = null
@@ -453,6 +465,22 @@ private fun HomeScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             ToolCard("사진 분할", "인스타그램 격자", Icons.Outlined.Splitscreen, Modifier.weight(1f)) { onOpen(Screen.SPLIT) }
             ToolCard("GIF · MP4 만들기", "사진 애니메이션", Icons.Outlined.AutoAwesomeMotion, Modifier.weight(1f)) { onOpen(Screen.GIF) }
+        }
+        Card(
+            onClick = { onOpen(Screen.STRETCH) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(46.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Waves, null, tint = MaterialTheme.colorScheme.primary) }
+                }
+                Column {
+                    Text("픽셀 스트레치", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Text("피사체 자동 분리 · 직선과 곡선", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         WorkStatusCard(workInfo, savedOutputs, onViewOutput, onShareOutputs, onCancel, compressionCleanup)
         if (workInfo == null && savedOutputs.isNotEmpty()) {

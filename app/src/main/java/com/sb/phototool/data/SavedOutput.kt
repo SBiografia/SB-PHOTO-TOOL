@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A published MediaStore file a finished collage or GIF job produced, with the type needed to
+ * A published MediaStore file a collage, stretch or animation job produced, with the type needed to
  * open it. Compression and split results are saved to the gallery only and never become a [SavedFile].
  */
 data class SavedFile(val uri: String, val mimeType: String = "*/*")

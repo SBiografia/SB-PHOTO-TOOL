@@ -10,7 +10,7 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * Keeps the published files of the most recent finished collage and GIF jobs so the home screen
+ * Keeps the published files of recent collage, stretch and animation jobs so the home screen
  * can offer "보기 / 공유" without relying on WorkManager output data size limits. Compression and
  * split results are not stored here. Only MediaStore locations are kept, never file contents.
  */

@@ -38,6 +38,7 @@ import com.sb.phototool.model.ImageFormat
 import com.sb.phototool.model.JobSpec
 import com.sb.phototool.model.SplitFitMode
 import com.sb.phototool.model.SplitJob
+import com.sb.phototool.model.StretchJob
 import com.sb.phototool.model.TileTransform
 import com.squareup.gifencoder.GifEncoder
 import com.squareup.gifencoder.ImageOptions
@@ -72,7 +73,7 @@ data class ProcessingSummary(
     val compressedOriginalUris: List<String> = emptyList(),
     /**
      * Published MediaStore files the home screen can offer again as 보기 / 공유, in save order.
-     * Only collage and GIF (photo animation, GIF or MP4) fill this in; a compression job's up to
+     * Collage, stretch and GIF (photo animation, GIF or MP4) fill this in. A compression job's up to
      * 100 results and a split grid go straight to the gallery, so keeping their URIs would only
      * cost memory and disk for buttons the app does not show.
      */
@@ -123,6 +124,7 @@ class MediaProcessor(private val context: Context) {
             is CompressJob -> compress(job, onProgress, resume, deadlineMillis)
             is CollageJob -> createCollage(job, onProgress)
             is SplitJob -> splitImage(job, onProgress)
+            is StretchJob -> stretchImage(job, onProgress)
             is GifJob -> createGif(job, onProgress)
         }
     }
@@ -359,6 +361,28 @@ class MediaProcessor(private val context: Context) {
         } finally {
             canvasBitmap.recycleSafely()
         }
+    }
+
+    private suspend fun stretchImage(
+        job: StretchJob,
+        onProgress: suspend (Int, Int, String) -> Unit,
+    ): ProcessingSummary {
+        onProgress(0, 2, "픽셀 스트레치 적용 중")
+        val mask = SubjectMask.decode(job.mask)
+        val source = decodeStillBitmap(context, Uri.parse(job.uri), MAX_STATIC_LONG_EDGE, editorPreviewPixelBudget(1))
+        val result = try {
+            currentCoroutineContext().ensureActive()
+            renderStretch(source, mask, job.effect)
+        } finally { source.recycleSafely() }
+        val file = try {
+            onProgress(1, 2, "픽셀 스트레치 저장 중")
+            encodeAtQuality(result, ImageFormat.JPEG, DEFAULT_QUALITY, "stretch_")
+        } finally { result.recycleSafely() }
+        val published = try {
+            currentCoroutineContext().ensureActive()
+            publishTempFile(file, "SBPhotoTool_stretch_${System.currentTimeMillis()}.jpg", ImageFormat.JPEG.mimeType, "Stretch")
+        } finally { file.delete() }
+        return ProcessingSummary(1, 0, emptyList(), outputs = listOf(SavedFile(published.toString(), ImageFormat.JPEG.mimeType)))
     }
 
     private suspend fun splitImage(

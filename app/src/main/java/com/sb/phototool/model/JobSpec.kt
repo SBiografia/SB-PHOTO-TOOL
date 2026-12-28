@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.sb.phototool.media.NormalizedCell
 
-enum class JobType { COMPRESS, COLLAGE, SPLIT, GIF }
+enum class JobType { COMPRESS, COLLAGE, SPLIT, GIF, STRETCH }
 
 enum class ImageFormat(val extension: String, val mimeType: String) {
     JPEG("jpg", "image/jpeg"),
@@ -151,6 +151,12 @@ object JobCodec {
     fun encode(job: JobSpec): String {
         val root = JSONObject().put("id", job.id).put("type", job.type.name)
         when (job) {
+            is StretchJob -> root.apply {
+                put("uri", job.uri)
+                put("mask", job.mask)
+                put("effect", job.effect.toJson())
+            }
+
             is CompressJob -> root.apply {
                 putUris(job.uris)
                 put("format", job.outputFormat.name)
@@ -236,6 +242,11 @@ object JobCodec {
         val root = JSONObject(raw)
         val id = root.getString("id")
         return when (JobType.valueOf(root.getString("type"))) {
+            JobType.STRETCH -> StretchJob(
+                id, root.getString("uri"), root.getString("mask"),
+                StretchEffect.fromJson(root.getJSONObject("effect")),
+            )
+
             JobType.COMPRESS -> CompressJob(
                 id = id,
                 uris = root.uris(),

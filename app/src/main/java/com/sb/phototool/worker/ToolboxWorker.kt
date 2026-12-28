@@ -36,12 +36,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
- * Only a collage or a GIF / animation result is offered again as 보기 / 공유. Compression and
+ * Collage, stretch and animation results are offered again as 보기 / 공유. Compression and
  * split write their files to the gallery and stop there, so they never keep a saved-output
  * record and their completion notification carries no 공유 action.
  */
 private val JobSpec.offersSavedOutputs: Boolean
-    get() = type == JobType.COLLAGE || type == JobType.GIF
+    get() = type == JobType.COLLAGE || type == JobType.GIF || type == JobType.STRETCH
 
 class ToolboxWorker(
     appContext: Context,
@@ -126,7 +126,6 @@ class ToolboxWorker(
                 DiagnosticLog.recordException(applicationContext, "compress/archive_save", failure)
             }
         }
-        // 보기 / 공유 exists for collage and GIF only, so the other types store nothing here.
         val savedOutputs = if (job.offersSavedOutputs) summary.outputs else emptyList<SavedFile>()
         if (savedOutputs.isNotEmpty()) {
             try {
