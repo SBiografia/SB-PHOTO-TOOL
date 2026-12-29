@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -112,6 +113,7 @@ import com.sb.phototool.ui.compress.CompressEditorScreen
 import com.sb.phototool.ui.compress.MAX_COMPRESSION_PHOTOS
 import com.sb.phototool.ui.compress.CompressionOriginalAction
 import com.sb.phototool.ui.split.SplitEditorScreen
+import com.sb.phototool.ui.stretch.StretchEditorScreen
 import com.sb.phototool.ui.gif.GifEditorScreen
 import com.sb.phototool.ui.gallery.PhotoGalleryPicker
 import com.sb.phototool.ui.editor.ToolSelectionState
@@ -126,7 +128,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, MOSAIC, WATERMARK, CUTOUT, SETTINGS }
+private enum class Screen { HOME, COLLAGE, COMPRESS, SPLIT, GIF, MOSAIC, WATERMARK, CUTOUT, STRETCH, SETTINGS }
 private enum class PickerTarget { COLLAGE, COMPRESS, SPLIT, GIF_PHOTOS, EDIT, WATERMARK, LOGO }
 internal sealed interface EditorPreviewState {
     data object Loading : EditorPreviewState
@@ -393,6 +395,13 @@ private fun ToolboxApp(requestedOutputJobId: androidx.compose.runtime.MutableSta
                     onSubmit = { submit(it); returnToHome() },
                 ) }
 
+                Screen.STRETCH -> StretchEditorScreen(
+                    uri = editUris.singleOrNull(),
+                    onBack = ::returnToHome,
+                    onPick = { galleryTarget = PickerTarget.EDIT },
+                    onSubmit = { submit(it); returnToHome() },
+                )
+
                 Screen.GIF -> editorStateHolder.SaveableStateProvider("gif") { GifEditorScreen(
                     photoUris = gifPhotoUris,
                     onBack = ::returnToHome,
@@ -493,19 +502,9 @@ private fun HomeScreen(
             ToolCard("모자이크", "손으로 칠해 가리기", Icons.Outlined.Grid4x4, Modifier.weight(1f)) { onOpen(Screen.MOSAIC) }
             ToolCard("일괄 워터마크", "글자 · 로고 최대 100장", Icons.Outlined.BrandingWatermark, Modifier.weight(1f)) { onOpen(Screen.WATERMARK) }
         }
-        Card(
-            modifier = Modifier.fillMaxWidth().clickable { onOpen(Screen.CUTOUT) },
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            shape = RoundedCornerShape(24.dp),
-        ) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                ToolIcon(Icons.Outlined.ContentCut)
-                Column {
-                    Text("배경 제거", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Text("자동 선택 · 투명 PNG", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            ToolCard("배경 제거", "자동 선택 · 투명 PNG", Icons.Outlined.ContentCut, Modifier.weight(1f)) { onOpen(Screen.CUTOUT) }
+            ToolCard("픽셀 스트레치", "피사체 분리 · 직선과 곡선", Icons.Outlined.Waves, Modifier.weight(1f)) { onOpen(Screen.STRETCH) }
         }
         Text(
             "압축 후 원본을 compress_original 폴더로 모아 직접 관리할 수 있습니다. 사진은 서버로 전송되지 않습니다.",

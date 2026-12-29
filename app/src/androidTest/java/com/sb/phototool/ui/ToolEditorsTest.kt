@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sb.phototool.model.*
 import com.sb.phototool.ui.split.SplitEditorScreen
+import com.sb.phototool.ui.stretch.StretchEditorScreen
 import com.sb.phototool.ui.compress.CompressEditorScreen
 import com.sb.phototool.ui.gif.GifEditorScreen
 import org.junit.Assert.*
@@ -52,6 +53,43 @@ class ToolEditorsTest {
         compose.onNodeWithTag("tool-save").assertIsNotEnabled()
         compose.onNodeWithText("사진을 열지 못했어요 · 다시 시도").performClick()
         compose.onNodeWithTag("tool-save").assertIsNotEnabled()
+    }
+
+    @Test fun stretch_brushCurveAndSettingsSurviveRecreation() {
+        val uri = fixture(1)
+        var job: StretchJob? = null
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { StretchEditorScreen(uri, {}, {}, { job = it }) }
+        compose.waitUntil(40_000) { compose.onAllNodesWithTag("stretch-canvas").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("피사체").performClick()
+        compose.onNodeWithText("전체 지우기").performClick()
+        compose.onNodeWithTag("tool-save").assertIsNotEnabled()
+        compose.onNodeWithTag("stretch-canvas").performTouchInput { swipe(centerLeft, center, 350) }
+        compose.onNodeWithText("적용").performClick()
+        compose.onNodeWithText("곡선").performClick()
+        compose.onNodeWithText("양방향").performClick()
+        compose.onNodeWithText("지우기").performClick()
+        compose.onNodeWithTag("tool-save").assertIsNotEnabled()
+        compose.onNodeWithTag("stretch-canvas").performTouchInput {
+            down(center)
+            moveTo(center + Offset(0f, -80f))
+            moveTo(center + Offset(90f, -120f))
+            moveTo(center + Offset(170f, -60f))
+            up()
+        }
+        waitSave()
+        compose.onNodeWithContentDescription("원본 비교").performClick()
+        compose.onNodeWithTag("tool-save").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("원본 비교").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        waitSave()
+        compose.onNodeWithTag("tool-save").performClick()
+        val saved = checkNotNull(job)
+        assertTrue(saved.effect.curved && saved.effect.bothWays)
+        assertTrue(saved.effect.path.size >= 3)
+        val mask = com.sb.phototool.media.SubjectMask.decode(saved.mask)
+        assertTrue(mask.alpha[160 * 320 + 80] < 0)
+        assertFalse(mask.alpha[160 * 320 + 290] < 0)
     }
 
     @Test fun gifMissingPhoto_canBeRemovedWithoutCrashing() {

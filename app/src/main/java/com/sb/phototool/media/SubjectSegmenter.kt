@@ -20,15 +20,18 @@ internal object SubjectSegmenter {
     // A cancelled native run can outlive a photo change. Avoid overlapping two sessions.
     private val inference = Mutex()
 
-    suspend fun detect(context: Context, photo: Bitmap): SubjectMask = withContext(Dispatchers.Default) {
+    suspend fun detect(context: Context, photo: Bitmap, useSourceAlpha: Boolean = false): SubjectMask = withContext(Dispatchers.Default) {
         inference.withLock {
             val scaled = photo.scale(SIZE, SIZE)
             val pixels = IntArray(SIZE * SIZE)
             scaled.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
             if (scaled !== photo) scaled.recycle()
             if (pixels.count { it ushr 24 < 32 } > pixels.size / 20) {
-                // Preserve existing translucent edges. Applying their alpha twice would darken them.
-                return@withLock SubjectMask(ByteArray(pixels.size) { if (pixels[it] ushr 24 == 0) 0 else -1 })
+                // Stretch uses the original alpha as coverage. Cutout already applies source alpha at export.
+                return@withLock SubjectMask(ByteArray(pixels.size) {
+                    val alpha = pixels[it] ushr 24
+                    if (useSourceAlpha || alpha == 0) alpha.toByte() else -1
+                })
             }
 
             val input = FloatArray(pixels.size * 3)

@@ -215,6 +215,23 @@ class CollageNavigationTest {
         }
     }
 
+    @Test fun stretchUsesOnePhotoAndClearsSharedSelection() {
+        compose.onNodeWithText("픽셀 스트레치").performScrollTo().performClick()
+        compose.onNodeWithText("선택하기").performClick()
+        openAlbum()
+        choose(photos.last())
+        choose(photos[14])
+        compose.onNodeWithText("확인 (1)").assertExists()
+        compose.onNodeWithTag("gallery_confirm").performClick()
+        compose.waitUntil(40_000) { compose.onAllNodesWithTag("stretch-canvas").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("다시 선택").performClick()
+        compose.onNodeWithContentDescription("사진 선택 취소").performClick()
+        compose.onNodeWithTag("stretch-canvas").assertIsDisplayed()
+        compose.onNodeWithContentDescription("홈으로").performClick()
+        compose.onNodeWithText("배경 제거").performScrollTo().performClick()
+        compose.onNodeWithText("배경을 지울 사진을 선택해 주세요.").assertIsDisplayed()
+    }
+
     @Test fun splitUsesSingleSelection_andResetOnHome() {
         compose.onNodeWithText("사진 분할").performClick()
         compose.onAllNodesWithText("사진 선택").onFirst().performClick()

@@ -39,6 +39,7 @@ import com.sb.phototool.model.PhotoEditJob
 import com.sb.phototool.model.JobType
 import com.sb.phototool.model.SplitFitMode
 import com.sb.phototool.model.SplitJob
+import com.sb.phototool.model.StretchJob
 import com.squareup.gifencoder.GifEncoder
 import com.squareup.gifencoder.ImageOptions
 import kotlinx.coroutines.CancellationException
@@ -130,6 +131,7 @@ class MediaProcessor(private val context: Context) {
             is CompressJob -> compress(job, onProgress, resume, deadlineMillis, checkpoint)
             is CollageJob -> createCollage(job, onProgress)
             is SplitJob -> splitImage(job, onProgress)
+            is StretchJob -> stretchImage(job, onProgress)
             is GifJob -> createGif(job, onProgress)
             is PhotoEditJob -> editPhotos(job, onProgress)
         }
@@ -420,6 +422,24 @@ class MediaProcessor(private val context: Context) {
         } finally {
             canvasBitmap.recycleSafely()
         }
+    }
+
+    private suspend fun stretchImage(
+        job: StretchJob,
+        onProgress: suspend (Int, Int, String) -> Unit,
+    ): ProcessingSummary {
+        onProgress(0, 2, "픽셀 스트레치 적용 중")
+        val mask = SubjectMask.decode(job.mask)
+        val source = decodeStillBitmap(context, Uri.parse(job.uri), MAX_STATIC_LONG_EDGE, editorPreviewPixelBudget(1))
+        val result = try {
+            currentCoroutineContext().ensureActive()
+            renderStretch(source, mask, job.effect)
+        } finally { source.recycleSafely() }
+        val published = try {
+            onProgress(1, 2, "픽셀 스트레치 저장 중")
+            publishImage(result, "SBPhotoTool_stretch_${System.currentTimeMillis()}.jpg", "Stretch")
+        } finally { result.recycleSafely() }
+        return ProcessingSummary(1, 0, emptyList(), outputs = listOf(SavedFile(published.toString(), ImageFormat.JPEG.mimeType)))
     }
 
     private suspend fun splitImage(
