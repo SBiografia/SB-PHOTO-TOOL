@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryTimelineTest {
-    private val first = Instant.parse("2026-12-27T15:00:01Z").epochSecond
+    private val first = Instant.parse("2026-12-27T15:00:00Z").toEpochMilli()
     private fun photo(id: Int, date: Long = first) = GalleryPhoto(id.toLong(), "content://gallery/$id", "$id.jpg", date)
 
     @Test fun onlyNewRowsAreAppendedAndDayHeaderSpansPages() {

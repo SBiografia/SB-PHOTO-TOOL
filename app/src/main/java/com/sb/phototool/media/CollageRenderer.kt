@@ -10,7 +10,7 @@ import com.sb.phototool.model.TileTransform
  * Preview and export share the crop, rotation, reflection and clipping math.
  *
  * [clipToDestination] is a layout cell: the slot shape is fixed by the layout, so a turned photo
- * turns *inside* it and keeps the whole slot covered. Without it (freeform) the turned shape is the
+ * turns *inside* it. Without it (freeform) the turned shape is the
  * photo's own frame, so the frame turns together with the photo.
  */
 fun drawCollagePhoto(

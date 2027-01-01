@@ -49,7 +49,7 @@ internal fun DesignColorEditor(label: String, value: Int, onChange: (Int) -> Uni
 
 @Composable
 internal fun DesignSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit, onDone: () -> Unit) {
-    CollageCompactSlider(label, if (label == "사진 확대") String.format(java.util.Locale.ROOT, "%.2f×", value) else if (range.endInclusive > 2f) value.toInt().toString() else (value * 100).toInt().toString() + "%",
+    CollageCompactSlider(label, if (range.endInclusive > 2f) value.toInt().toString() else (value * 100).toInt().toString() + "%",
         value, range, onChange, onDone)
 }
 

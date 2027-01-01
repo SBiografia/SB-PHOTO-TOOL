@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.sb.phototool.media.*
 import com.sb.phototool.model.*
+import kotlin.math.roundToInt
 
 @Composable
 internal fun PhotoAdjustmentControls(editor: CollageEditorState, ids: Set<String>, onDone: () -> Unit, onCancel: () -> Unit) {
@@ -75,13 +76,18 @@ internal fun PhotoPrecisionControls(editor: CollageEditorState, ids: Set<String>
             OutlinedButton(onClick = { move(delta.first, delta.second) }, enabled = !tile.locked, modifier = Modifier.testTag("photo-nudge-$label")) { Text(label) }
         }
     }
-    fun zoom(value: Float, gesture: Boolean) {
-        val next = updateSelectedCollagePhotos(editor.document, ids) { _, photo -> photo.copy(zoom = value.coerceIn(1f, 3f)) }
-        if (gesture) editor.drag(next) else editor.update(next)
+    fun stepZoom(delta: Float) {
+        editor.update(updateSelectedCollagePhotos(editor.document, ids) { _, photo ->
+            photo.copy(zoom = (photo.zoom + delta).coerceIn(collagePhotoZoomRange))
+        })
     }
-    DesignSlider("사진 확대", tile.zoom, 1f..3f, { zoom(it, true) }, editor::finishGesture)
-    Row { TextButton(onClick = { editor.update(updateSelectedCollagePhotos(editor.document, ids) { _, photo -> photo.copy(zoom = (photo.zoom - .05f).coerceIn(1f, 3f)) }) }) { Text("축소 −") }
-        TextButton(onClick = { editor.update(updateSelectedCollagePhotos(editor.document, ids) { _, photo -> photo.copy(zoom = (photo.zoom + .05f).coerceIn(1f, 3f)) }) }) { Text("확대 ＋") } }
+    CollageCompactSlider("사진 크기", "${(tile.zoom * 100).roundToInt()}%", tile.zoom, collagePhotoZoomRange, { value ->
+        editor.drag(updateSelectedCollagePhotos(editor.document, ids) { _, photo -> photo.copy(zoom = value) })
+    }, editor::finishGesture)
+    Row {
+        TextButton(onClick = { stepZoom(-.05f) }) { Text("축소 −") }
+        TextButton(onClick = { stepZoom(.05f) }) { Text("확대 ＋") }
+    }
 }
 
 @Composable
@@ -104,7 +110,13 @@ internal fun PhotoRotationControls(editor: CollageEditorState, ids: Set<String>)
             Icon(Icons.Outlined.FlipCameraAndroid, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("상하 반전")
         }
     }
-    if (indices.size > 1) Text("90도 회전·반전은 각 사진에 적용하고, 슬라이더는 같은 각도로 맞춥니다.", style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { change { it.copy(frameRotation = (it.frameRotation - 1f).mod(360f)) } },
+            modifier = Modifier.testTag("photo-rotate-minus-one")) { Text("−1°") }
+        OutlinedButton(onClick = { change { it.copy(frameRotation = (it.frameRotation + 1f).mod(360f)) } },
+            modifier = Modifier.testTag("photo-rotate-plus-one")) { Text("+1°") }
+    }
+    if (indices.size > 1) Text("회전 버튼은 각 사진의 각도에서 조절하고, 슬라이더는 같은 각도로 맞춥니다.", style = MaterialTheme.typography.bodySmall)
     CollageRotationSlider(ids.joinToString(), collagePhotoRotationSliderValue(tile.frameRotation, tile.quarterTurns), { angle ->
         editor.drag(updateSelectedCollagePhotos(editor.document, ids) { _, photo ->
             photo.copy(frameRotation = collagePhotoFrameRotation(angle, photo.quarterTurns))

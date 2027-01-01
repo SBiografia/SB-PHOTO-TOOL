@@ -9,6 +9,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
+internal val collagePhotoZoomRange = .1f..3f
+
 data class PhotoRect(val left: Float, val top: Float, val right: Float, val bottom: Float,
     val topLeftCut: Float = 0f, val bottomRightCut: Float = 0f) {
     val width get() = right - left
@@ -78,7 +80,7 @@ fun rotationFitScale(rotation: Float, width: Float, height: Float, imageWidth: F
 
 /**
  * [contentRotation] marks a photo whose frame is fixed by the layout cell and only whose content
- * turns: it then has to keep the cell covered (or, with [TileTransform.fitInside], stay inside it).
+ * turns. The base size compensates for that turn before applying the user's zoom.
  * A freeform photo turns together with its own frame, so it needs no compensation.
  */
 fun photoPlacement(sourceWidth: Int, sourceHeight: Int, width: Float, height: Float, tile: TileTransform,
@@ -92,7 +94,7 @@ fun photoPlacement(sourceWidth: Int, sourceHeight: Int, width: Float, height: Fl
         tile.fitInside -> rotationFitScale(tile.frameRotation, width, height, rotatedWidth * base, rotatedHeight * base)
         else -> rotationCoverScale(tile.frameRotation, width, height, rotatedWidth * base, rotatedHeight * base)
     }
-    val scale = base * compensation * tile.zoom.coerceIn(1f, 3f)
+    val scale = base * compensation * tile.zoom.coerceIn(collagePhotoZoomRange)
     val drawWidth = rotatedWidth * scale
     val drawHeight = rotatedHeight * scale
     val extraX = max(0f, (drawWidth - width) / 2f)
@@ -109,9 +111,10 @@ fun transformPhoto(
 ): TileTransform {
     if (width <= 0f || height <= 0f) return tile
     val old = photoPlacement(sourceWidth, sourceHeight, width, height, tile, contentRotation)
-    val next = tile.copy(zoom = (tile.zoom * zoomChange).coerceIn(1f, 3f))
+    val zoom = tile.zoom.coerceIn(collagePhotoZoomRange)
+    val next = tile.copy(zoom = (zoom * zoomChange).coerceIn(collagePhotoZoomRange))
     val rect = photoPlacement(sourceWidth, sourceHeight, width, height, next, contentRotation)
-    val factor = next.zoom / tile.zoom
+    val factor = next.zoom / zoom
     val x = focalX - (focalX - old.left) * factor + panX
     val y = focalY - (focalY - old.top) * factor + panY
     val extraX = max(0f, (rect.width - width) / 2f)
