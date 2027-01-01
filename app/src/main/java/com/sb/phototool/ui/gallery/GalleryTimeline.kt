@@ -27,8 +27,8 @@ internal class GalleryTimeline(showDates: Boolean, private val zone: ZoneId = Zo
         for (photo in page) {
             if (!knownUris.add(photo.uri)) continue
             if (format != null) {
-                val day = if (photo.addedSeconds in 1..253402300799L) {
-                    Instant.ofEpochSecond(photo.addedSeconds).atZone(zone).toLocalDate()
+                val day = if (photo.hasCaptureDate) {
+                    Instant.ofEpochMilli(photo.takenMillis).atZone(zone).toLocalDate()
                 } else LocalDate.MIN
                 if (day != previousDay) {
                     val title = if (day == LocalDate.MIN) "날짜 미상" else format.format(day)

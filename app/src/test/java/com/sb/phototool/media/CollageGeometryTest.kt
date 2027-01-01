@@ -48,8 +48,21 @@ class CollageGeometryTest {
             assertTrue(rect.left <= .001f && rect.top <= .001f)
             assertTrue(rect.right >= 399.999f && rect.bottom >= 599.999f)
             val moved = transformPhoto(tile, 1200, 300, 400f, 600f, 50000f, -50000f, .001f, 200f, 300f)
-            assertTrue(moved.zoom in 1f..3f && moved.panX in -1f..1f && moved.panY in -1f..1f)
+            assertEquals(collagePhotoZoomRange.start, moved.zoom, 0f)
+            assertTrue(moved.panX in -1f..1f && moved.panY in -1f..1f)
         }
+    }
+
+    @Test
+    fun pinchBelowBaseZoom_revealsBackgroundInsideFixedCell() {
+        val tile = TileTransform("one", frameRotation = 30f)
+        val smaller = transformPhoto(tile, 400, 400, 200f, 200f, 0f, 0f, .5f, 100f, 100f, contentRotation = true)
+        assertEquals(.5f, smaller.zoom, 0f)
+        val rect = photoPlacement(400, 400, 200f, 200f, smaller, contentRotation = true)
+        assertEquals(100f, (rect.left + rect.right) / 2f, .001f)
+        assertEquals(100f, (rect.top + rect.bottom) / 2f, .001f)
+        assertTrue(rotatedElementBounds(NormalizedCell(rect.left / 200, rect.top / 200, rect.right / 200, rect.bottom / 200),
+            smaller.frameRotation, 1f).left > 0f)
     }
 
     @Test

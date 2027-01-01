@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sb.phototool.ui.gallery.GalleryRepository
@@ -14,6 +15,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 class GalleryRepositoryTest {
@@ -23,8 +26,14 @@ class GalleryRepositoryTest {
         val inserted = mutableListOf<Uri>()
         val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
         val album = "GalleryPageQA-${System.nanoTime()}"
+        val datedJpeg = File.createTempFile("gallery-capture", ".jpg", context.cacheDir)
         try {
             repeat(123) { index ->
+                val capture = when (index) {
+                    0, 2 -> "2024:06:15 12:00:00"
+                    122 -> "2021:07:03 12:00:00"
+                    else -> null
+                }
                 val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, "page-$index.jpg")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -32,8 +41,17 @@ class GalleryRepositoryTest {
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }))
                 inserted += uri
+                if (capture != null) {
+                    datedJpeg.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                    ExifInterface(datedJpeg).apply {
+                        setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, capture)
+                        setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+09:00")
+                        saveAttributes()
+                    }
+                }
                 resolver.openOutputStream(uri)!!.use {
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                    if (capture == null) bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                    else datedJpeg.inputStream().use { input -> input.copyTo(it) }
                     it.write(ByteArray((index % 5) * 64))
                 }
                 resolver.update(uri, ContentValues().apply {
@@ -51,6 +69,13 @@ class GalleryRepositoryTest {
             assertEquals(3, second.photos.size)
             assertFalse(second.hasMore)
             assertEquals(inserted.map(Uri::toString).toSet(), (first.photos + second.photos).map { it.uri }.toSet())
+            assertEquals(listOf(inserted[2], inserted[0], inserted[122]).map(Uri::toString), first.photos.take(3).map { it.uri })
+            assertEquals(Instant.parse("2024-06-15T03:00:00Z").toEpochMilli(), first.photos.first().takenMillis)
+            assertTrue((first.photos.drop(3) + second.photos).none { it.hasCaptureDate })
+            val firstDated = repository.page(bucket.id, false, null, pageSize = 1)
+            val secondDated = repository.page(bucket.id, false, firstDated.photos.single(), pageSize = 1)
+            val mixedPage = repository.page(bucket.id, false, secondDated.photos.single(), pageSize = 2)
+            assertEquals(first.photos.take(4), firstDated.photos + secondDated.photos + mixedPage.photos)
             val expectedBySize = (first.photos + second.photos).sortedWith(compareByDescending<GalleryPhoto> { it.sizeBytes }.thenByDescending { it.id })
             assertTrue(expectedBySize.first().sizeBytes > expectedBySize.last().sizeBytes)
             val largestFirst = repository.page(bucket.id, false, null, GallerySort.SIZE_DESC)
@@ -72,6 +97,7 @@ class GalleryRepositoryTest {
             inserted.remove(Uri.parse(removed.uri))
             assertEquals(setOf(removed.uri), repository.unavailable(first.photos.take(2)))
         } finally {
+            datedJpeg.delete()
             bitmap.recycle()
             inserted.forEach { resolver.delete(it, null, null) }
         }

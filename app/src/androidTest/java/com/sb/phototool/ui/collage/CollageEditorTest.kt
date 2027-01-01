@@ -151,6 +151,31 @@ class CollageEditorTest {
 
     private fun tool(label: String) { compose.onNodeWithTag("design-tool-" + label).performScrollTo().performClick() }
 
+    @Test fun layoutPhoto_canShrinkInsideSlotAndRotateByOneDegree() {
+        val uris = photos(2)
+        var submitted: CollageJob? = null
+        compose.setContent { CollageEditorScreen(uris, {}, {}, { submitted = it as CollageJob }) }
+        waitForPhotos()
+        compose.onNodeWithTag("design-element-photo-0").performClick()
+        tool("정밀 조정")
+        compose.onNodeWithContentDescription("사진 크기").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.45f) }
+        compose.onNodeWithText("축소 −").performScrollTo().performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        tool("회전/반전")
+        compose.onNodeWithTag("photo-rotate-minus-one").performScrollTo().performClick()
+        repeat(2) { compose.onNodeWithTag("photo-rotate-plus-one").performScrollTo().performClick() }
+        compose.onNodeWithText("완료").performClick()
+        compose.onNodeWithText("저장").performClick()
+        compose.onNodeWithText("갤러리에 저장").performClick()
+        compose.runOnIdle {
+            val job = requireNotNull(submitted)
+            assertEquals(CollageMode.LAYOUT, job.mode)
+            assertEquals(.4f, job.tiles[0].zoom, .001f)
+            assertEquals(1f, job.tiles[0].frameRotation, .001f)
+            assertEquals(0f, job.tiles[1].frameRotation, .001f)
+        }
+    }
+
     @Test fun unifiedGridLayoutRatioSwapAndMargins_areIncludedInSave() {
         val uris = photos(5); var submitted: CollageJob? = null
         compose.setContent { CollageEditorScreen(uris, {}, {}, { submitted = it as CollageJob }) }
@@ -213,7 +238,7 @@ class CollageEditorTest {
         compose.onNodeWithTag("design-mode-FREEFORM").performClick().assertIsSelected()
         compose.onNodeWithTag("design-element-photo-0").performClick()
         tool("정밀 조정"); compose.onNodeWithTag("photo-crop-1:1").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("사진 확대").performSemanticsAction(SemanticsActions.SetProgress) { it(1.6f) }
+        compose.onNodeWithContentDescription("사진 크기").performSemanticsAction(SemanticsActions.SetProgress) { it(1.6f) }
         androidx.test.espresso.Espresso.pressBack()
         tool("잠금"); compose.onNodeWithTag("design-tool-사진 교체").performScrollTo().assertIsNotEnabled()
         restoration.emulateSavedInstanceStateRestore(); waitForPhotos()

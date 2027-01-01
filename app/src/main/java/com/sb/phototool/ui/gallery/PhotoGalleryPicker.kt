@@ -302,7 +302,7 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
                                 maxSelection == 1 -> "사진 1장 선택"
                                 else -> "길게 누르고 드래그해 여러 장 선택"
                             }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (!compressionTools) Text("최근 저장순", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!compressionTools) Text(sort.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (message != null) Text(message!!, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("gallery_message"), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                         val expectedPhotoCount = if (favorites) null else albumResult?.getOrNull()?.let { albums ->
@@ -310,7 +310,7 @@ internal fun PhotoGalleryContent(maxSelection: Int, onDismiss: () -> Unit, onCon
                         }
                         key(albumId, favorites, access, revision, sort) {
                             GalleryGrid(repository, albumId, favorites, expectedPhotoCount, selection, !embedded && maxSelection > 1 && !busy, !busy, ::select, Modifier.weight(1f),
-                                columns = if (embedded) 4 else 3, showDates = !embedded && sort == GallerySort.RECENT, showSelection = !embedded, sort = sort)
+                                columns = if (embedded) 4 else 3, showDates = sort == GallerySort.RECENT, showSelection = !embedded, sort = sort)
                         }
                         if (selection.photos.isNotEmpty()) {
                             HorizontalDivider()
